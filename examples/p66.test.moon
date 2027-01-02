@@ -5,8 +5,7 @@
 // world: altitude 120m, velocity -1 0 0 m/s, mass 7500kg, attitude 2 -1 0 deg, rate 0.5 0.3 -0.2 deg/s, cog 0.02 0.01 m
 // expect-world: rate -2.1 .. -1.8 m/s, altitude 104 .. 110 m, holds 0 0 0 deg within 1.2 deg from 3.5s to 5s, jet-time 3.5 .. 8 s
 // expect-world: isolated-requests 0 .. 0
-// expect-world: turns 2 0 0 deg/s within 1 deg/s from 5.8s to 6.5s, turns 0 0 0 deg/s within 1.2 deg/s from 7.5s
-// Note: since ce46fb34 the --verify-analyses build reaches the rate about 0.3 s late (1.5 deg/s off at 5.57 s), so the window starts at 5.8 s; 10e17 should restore 5.5 s.
+// expect-world: turns 2 0 0 deg/s within 1 deg/s from 5.5s to 6.5s, turns 0 0 0 deg/s within 1.2 deg/s from 7.5s
 // input: 0cs 32 77776
 // input: 10cs 31 67777
 // input: 500cs 31 27773
@@ -31,7 +30,7 @@
 // from the start (channel 32 bit 1, A4D and A4R), which `isolated-requests` checks the DAP never
 // asks to fire; ATT HOLD from 0.1 s; the ROD switch clicked down at 1.2 s, which enters P66 at
 // P64's pass at 2 s, and at 3.2 s and 4.2 s; and the RHC out of detent to + yaw from 5 s to 6.5 s
-// (channel 31 bits 15 and 3 clear). `turns` checks the LM yaws at 2 deg/s from 5.8 s to 6.5 s
+// (channel 31 bits 15 and 3 clear). `turns` checks the LM yaws at 2 deg/s from 5.5 s to 6.5 s
 // (within 1 deg/s of it: 0.73 measured), and has stopped from 7.5 s, as the DAP holds where the
 // stick was let go (within 1.2 deg/s, above a P kick's 1.06: 0.84 measured). B2U, A4D's
 // partner in -V, fires alone, which pushes as well as turns, and the LM ends up to 6 cm/s past

@@ -24,26 +24,25 @@
 // T5RUPT's share there is its own, with the tasks' runs apart. A response is its run with
 // T5RUPT's after one wait at most, for an interrupts-off stretch or another handler's run
 // (T5RUPT is above every other interrupt, and handlers don't nest), within its 10 cs. A select
-// that moves a T5 task in or out of a program leaves its row a step, which T5RUPT's next run may
-// take: the load check charges it once with the select, not in every run. This program doesn't
-// select, so its T5RUPT runs are the armed runs alone.
+// that moves a T5 task in or out of a program sets its row at once, in the select, so a T5RUPT run
+// is its dispatch and the task's run, never more.
 //
 //     Load (worst case, of the CPU):
-//       P00: 37.0% of its load_limit 100%
+//       P00: 35.2% of its load_limit 100%
 //         MAIN        job    2447 mct a start                                                                            0.0%
 //         DSKY        job    1305 mct a key each 100 cs (8 at 20 cs) or lights each 500 cs, 4501 a round each 96 cs      8.6%
 //         PAXIS       task   398 mct every 10 cs                                                                         4.7%
 //         QRAXIS      task   467 mct every 10 cs                                                                         5.5%
-//         interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                                         18.4%
-//         at interrupt level: 28.5%, busy period 3955 mct
+//         interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                                         16.6%
+//         at interrupt level: 26.7%, busy period 3878 mct
 //       responses: blocking 843 mct
-//         PAXIS   run         1689 mct  within every 10 cs
-//         QRAXIS  run         1848 mct  within every 10 cs
-//         MAIN    start      17053 mct
-//         MAIN    wake       16452 mct
-//       rupt lock: longest stretch 843 mct of 2464, longest interrupt 687 mct of 11861
-//       night watchman: longest run 7098 mct of 54527 (DSKY)
-//       latency: T5RUPT 990 mct, T3RUPT 1677 mct of 10240, T4RUPT 2110 mct of 10240, DOWNRUPT 2442 mct (over its 1706: word pairs lost)
+//         PAXIS   run         1612 mct  within every 10 cs
+//         QRAXIS  run         1681 mct  within every 10 cs
+//         MAIN    start      16745 mct
+//         MAIN    wake       16140 mct
+//       rupt lock: longest stretch 843 mct of 2464, longest interrupt 610 mct of 11861
+//       night watchman: longest run 6690 mct of 54527 (DSKY)
+//       latency: T5RUPT 990 mct, T3RUPT 1600 mct of 10240, T4RUPT 2033 mct of 10240, DOWNRUPT 2365 mct (over its 1706: word pairs lost)
 //
 // The examples test checks this report is still what the compiler says.
 

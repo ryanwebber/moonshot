@@ -450,8 +450,9 @@ fn program_tables(out: &mut String, lir: &Lir, interner: &Interner) {
         }
     }
     // The select's masks, a bit a row: job row N is R = N - 1, task row M is R = NJOBS + M - 1, in
-    // word R / 14 at BIT(14 - R MOD 14). SELALL holds the rows some program lists; LISTED, a
-    // block of NSELW words a program, those each lists.
+    // word R / 14 at BIT(14 - R MOD 14). SELALL holds the rows some program lists, less the T5
+    // tasks', which the select steps at once (runtime/adapted/t5disp.agc, T5SEL); LISTED, a block
+    // of NSELW words a program, those each lists.
     let nselw = lir.select_words();
     let mask = |jobs: &[lir::Row], tasks: &[lir::TaskRow]| {
         let mut words = vec![0u16; nselw];
@@ -463,7 +464,8 @@ fn program_tables(out: &mut String, lir: &Lir, interner: &Interner) {
         words
     };
     let all = lir.programs.iter().fold(vec![0u16; nselw], |all, p| {
-        all.iter().zip(mask(&p.jobs, &p.tasks)).map(|(a, b)| a | b).collect()
+        let tasks: Vec<_> = p.tasks.iter().copied().filter(|&row| !lir.is_t5(row)).collect();
+        all.iter().zip(mask(&p.jobs, &tasks)).map(|(a, b)| a | b).collect()
     });
     for (i, word) in all.iter().enumerate() {
         line(out, (i == 0).then_some("SELALL"), &format!("OCT\t{word:05o}"));

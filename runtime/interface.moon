@@ -305,9 +305,10 @@ extern fn $runtime::task_disarm(row: int) {
 
 // A bound, not a worst case measured: the merge and the masks' writes, a word for every 14 rows,
 // and the step of the job's own row, at its worst a stop walking the whole timer list (JOBSTOP's
-// 23 a timer). Every other row is stepped later, one a stretch (docs/runtime.md 7).
+// 23 a timer), and each T5 task's row's, which the select sets at once (T5SEL, 53 a row). Every
+// other row is stepped later, one a stretch (docs/runtime.md 7).
 extern fn $runtime::select(row: int) {
-    label: SELECTP, cost: 308mct + 2mct * jobs + 2mct * tasks + 23mct * timers,
+    label: SELECTP, cost: 322mct + 2mct * jobs + 2mct * tasks + 53mct * t5 + 23mct * timers,
     contexts: [job], interrupts: inhibited, pass: { row: A },
 }
 
@@ -315,9 +316,9 @@ extern fn $runtime::select(row: int) {
 // job it interrupted. Each row may be stopped first, for a pending select whose program doesn't
 // list it, then by this one's action, so their worst is the task's stop then its arm and the
 // job's two stops, each walking the whole timer list at its routine's rate (TASKDSRM 23,
-// TASKARM 67, JOBSTOP 23 a timer).
+// TASKARM 67, JOBSTOP 23 a timer), and the T5 rows' as SELECTP's.
 extern fn $runtime::select_task(row: int) {
-    label: SELECTT, cost: 629mct + 2mct * jobs + 2mct * tasks + 136mct * timers,
+    label: SELECTT, cost: 643mct + 2mct * jobs + 2mct * tasks + 53mct * t5 + 136mct * timers,
     contexts: [interrupt], interrupts: inhibited, pass: { row: A },
 }
 
@@ -341,7 +342,7 @@ extern fn $runtime::abort() {
     // and SELECTP's cost added for the select (costs.rs measures both and the sum). A mct a row
     // for the select masks' word of a row past the 14th. A select cut by a GOJAM (SELBUSY) is the
     // restart's, not this; with no root running (PROGINIT) it is BAILOUT's path, which costs less.
-    label: ABTGO, cost: 543mct + 3mct * jobs + 3mct * tasks + 46mct * timers,
+    label: ABTGO, cost: 557mct + 3mct * jobs + 3mct * tasks + 53mct * t5 + 46mct * timers,
     contexts: [job, interrupt], leaves,
 }
 
@@ -459,12 +460,10 @@ extern interrupt T4RUPT {
 }
 
 // T5DISP (adapted/t5disp.agc) sets TIME5 on every run: to the wait to the round's next T5 task, or 100 ms with
-// none. `cost` is a run with no T5 task; `task` one with it, armed or not, less the task's own code;
-// `step` what a run adds when a select left the task's row to step (STCATCH), at its dearest a
-// disarm then an arm (costs.rs). A select leaves one step, which this run or CHANJOB's walk takes,
-// so the load check charges `step` with each select's walk, not each run.
+// none. `cost` is a run with no T5 task; `task` one with it, armed or not, less the task's own code
+// (costs.rs). A select steps the T5 rows itself (T5SEL), so no run waits on one.
 extern interrupt T5RUPT {
-    cost: 57mct, every: 10cs, task: 215mct, step: 266mct,
+    cost: 57mct, every: 10cs, task: 138mct,
 }
 
 // DOWNRUPT sends the downlist, a word pair each 20 ms (downlink.agc): at most 43 mct, DODOWNTM to

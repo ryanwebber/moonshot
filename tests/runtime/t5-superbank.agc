@@ -1,6 +1,5 @@
 # The T5 task, in bank 30, comes while a job runs in bank 42, with the superbank set, as the DSKY
-# job runs pinball. T5DISP clears the superbank, T3TASK sets the task's, and T5DONE puts the
-# job's back. MAIN spins about 19 ms at a time in bank 42 (SPIN), so most of the task's runs
+# job runs pinball. T5DISP sets the task's superbank, and T5OVER puts the job's back. MAIN spins about 19 ms at a time in bank 42 (SPIN), so most of the task's runs
 # land there; with the superbank left set the task would run bank 40's words at its address, and
 # with it not put back the spin would go on in bank 32's. MAIN yields forever, so the run never
 # ends: the test runs for a fixed time.

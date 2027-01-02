@@ -38,7 +38,7 @@ The source is virtualagc's `Luminary099`, at the commit `scripts/install-agc-too
 
 | File | What it changes |
 |---|---|
-| `adapted/t5disp.agc` | `T5DISP`: T5RUPT runs the program's T5 task (`T5ROW`) every `T5SET`, while its entry is armed, and on after a restart. |
+| `adapted/t5disp.agc` | `T5DISP`: T5RUPT runs the program's T5 tasks in turn, a round of slots from `T5ROW`, while each entry is armed, and on after a restart; `T5SEL`, the select's step of the T5 rows. |
 | `adapted/latch.agc` | `ENGINEON`/`ENGINOFF` latch the engine discretes, and every restart path re-issues them (`RELATCH`). |
 
 Each file's header says why Luminary's code doesn't do it, and its test in
@@ -218,14 +218,16 @@ the middle of a `BANKCALL`, whose return is in `BUF2`, and the routine is called
 `SWCALL`, which uses `BUF2` too. `SAVE` keeps the job's `BUF2` across the routine (in `SAVBUF`),
 so the job doesn't return into `SAVE`.
 
-**T5RUPT.** The program's T5 task, if it has one, is a row of `TASKTAB` like any task's, named by
-`T5ROW` in the program's tables (0 for none), and `T5SET` is what `T5DISP` sets TIME5 to as each
-T5RUPT starts: 40000 octal minus the task's `every` in centiseconds, or 10 cs with none. `TASKARM`
-and `TASKDSRM` arm and disarm its entry as any task's, but `TMRLNK5`, which `TASKSET` and the
-restart's relinking call, leaves an entry armed `-T5ROW` off the T3 list. Each T5RUPT runs the task
-through `T3TASK` while the entry is armed, in the interrupt, and its end save goes to
-`T5OVER` (`$runtime::end_t5_task`), which puts the job's banks back and ends with `TCF RESUME`.
-`T5DISP` skips it in the restart window, while `T3SEEN` is +0.
+**T5RUPT.** The program's T5 tasks, if it has any, are the last rows of `TASKTAB`, from `T5ROW`
+in the program's tables, and T5RUPT runs them in turn, one a run: a round of `T5LAST + 1` slots,
+each setting TIME5 to its `T5SET` word, the wait to the next slot's run (10 cs with none).
+`TASKARM` and `TASKDSRM` arm and disarm a T5 task's entry as any task's, but `TMRLNK5`, which
+`TASKSET` and the restart's relinking call, leaves an entry armed `-M` off the T3 list. A select
+sets the T5 rows' armed words itself, at once (`T5SEL`), rather than leaving them to step as
+`SELALL`'s rows, so a T5RUPT run never makes a catch-up. Each run runs its slot's task while the
+entry is armed, in the interrupt, and its end save goes to `T5OVER` (`$runtime::end_t5_task`),
+which puts the job's banks back and ends with `TCF RESUME`. `T5DISP` skips it in the restart
+window, while `T3SEEN` is +0.
 
 **Outputs.** `ENGINEON` and `ENGINOFF` set the engine discretes and their latch, `ENGONFLG`,
 together. Every restart re-issues the latch.
@@ -444,7 +446,7 @@ calling sequences compiled code uses.
 | `sched/timers.agc` | The timer list on T3: task requests, `SLEEPJOB`, `T3RUPT`, `TASKOVER`, and `RESUME`, the exit of every interrupt. |
 | `sched/save.agc` | `SAVE` and `REDOSAVS`, with a save-pending word per job. |
 | `sched/restart.agc` | The restart and fresh-start paths and the abort path; the fresh start zeroes the scheduler's and hardware words in bank 01 (`FRESHGO`). |
-| `sched/select.agc` | `SELECTP`: the select of a program, which a save routine and the abort path call, in steps: it writes the program and the masks and steps at most two rows; `SELSTEP`, `CHANJOB`'s, steps the rest one a stretch, the catch-ups (`STCATCH`, `SELCATCH`) step a row before `TASKARM` or T3RUPT changes it, and `JOBSTOP` and `TASKDSRM` drop a row's pending step (`SJCLEAR`, `STCLEAR`). |
+| `sched/select.agc` | `SELECTP`: the select of a program, which a save routine and the abort path call, in steps: it writes the program and the masks and steps at most two rows; `SELSTEP`, `CHANJOB`'s, steps the rest one a stretch, the catch-ups (`STCATCH`, `SELCATCH`) step a row before `TASKARM` or T3RUPT changes it, `T5SEL` sets the T5 rows at once, and `JOBSTOP` and `TASKDSRM` drop a row's pending step (`SJCLEAR`, `STCLEAR`). |
 
 ### The words
 

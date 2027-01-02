@@ -95,8 +95,8 @@ fn the_t5rupt_task_runs_on_after_a_restart() {
 }
 
 /// The T5 task in bank 30 runs, and the job it came in on goes on, when the job was in bank 42
-/// with the superbank set (tests/runtime/t5-superbank.agc): T5DISP clears it, T3TASK
-/// sets the task's and T5DONE puts the job's back.
+/// with the superbank set (tests/runtime/t5-superbank.agc): T5DISP sets the task's and
+/// T5OVER puts the job's back.
 #[test]
 fn a_t5rupt_task_runs_in_its_bank_over_a_job_in_a_superbank() {
     let script = Script::for_seconds(0.3).point("T5TASK").point("MAIN").point("BACK40");

@@ -81,9 +81,6 @@ enum Probe {
     /// T5RUPT's run with the T5 task's row, armed or not, less the task's own `TCF T5OVER`: in the
     /// interpreting sizes' programs, which have one (`T5ROW`); the others' T5RUPT has none.
     T5Task,
-    /// The same run with the row's step left pending by a select (`STCATCH`): its `task` and its
-    /// `step`.
-    T5Step,
     /// What one entry due adds to a T3RUPT run: from `T3NEXT` to the next `T3NEXT`, less a task's
     /// own code (its second part).
     Due(Due),
@@ -642,8 +639,8 @@ impl Gen {
     }
 }
 
-/// T5RUPT's runs with the T5 task's row: disarmed, armed (T5RUN's way in, T3TASK's and T5OVER's),
-/// and armed with its row's step pending.
+/// T5RUPT's runs with the T5 task's row: disarmed, and armed (T5DISP's way in, T3TASK's and
+/// T5OVER's).
 fn t5_task(g: &mut Gen) {
     g.spin(Some((Probe::T5Task, "disarmed")), 4, |g| g.overflow("TIME5"));
     let armed = -i32::try_from(g.size.tasks + 1).expect("rows fit");
@@ -652,21 +649,6 @@ fn t5_task(g: &mut Gen) {
         g.overflow("TIME5");
     });
     g.set("TSKT5 +2", 0);
-    // And with its row's step pending, a select's stop then start: TASKDSRA, then TASKNOW's arm.
-    let row = g.size.jobs + g.size.tasks;
-    let word = format!("+{}", row / 14);
-    g.spin(Some((Probe::T5Step, "armed, its step pending")), 14, |g| {
-        g.set("TSKT5 +2", armed);
-        g.set("SELPEND", 1);
-        let bit = g.dec(1 << (13 - row % 14));
-        g.op("CAF", &bit);
-        g.op("TS", &format!("SELTODO {word}"));
-        g.op("TS", &format!("SELSTOP {word}"));
-        g.overflow("TIME5");
-    });
-    g.set("TSKT5 +2", 0);
-    g.set(&format!("SELTODO {word}"), 0);
-    g.set(&format!("SELSTOP {word}"), 0);
 }
 
 /// The scenarios, in MAIN's code. Each timer scenario runs under INHINT from a clean list.
@@ -2565,8 +2547,7 @@ fn model(probe: Probe) -> Model {
         | Probe::Rupt(_)
         | Probe::T4Pass
         | Probe::T4Send
-        | Probe::T5Task
-        | Probe::T5Step => Model::Bound,
+        | Probe::T5Task => Model::Bound,
         // DDV's worst path is counted from its code (agc::interp::cost::DDV), not found here.
         Probe::Region(ops) if ops.contains(&"DDV") => Model::Bound,
         // DOT's dearest path is the dearest case's, plus what it could take that none does.
@@ -2589,6 +2570,7 @@ fn count(size: Size, q: Quantity) -> u64 {
     let n = match q {
         Quantity::Jobs => size.jobs,
         Quantity::Tasks => size.tasks,
+        Quantity::T5 => usize::from(size.interpreting),
         Quantity::Timers => size.timers(),
         Quantity::Steps => panic!("steps are a case's, not a size's"),
         Quantity::Interpreting => usize::from(size.interpreting),
@@ -2861,13 +2843,6 @@ fn declared(probe: Probe) -> Cost {
         Probe::Idle => return interface.idle().clone(),
         Probe::Rupt(rupt) => return interface.handler(rupt).cost.clone(),
         Probe::T5Task => return interface.t5_task().clone(),
-        Probe::T5Step => {
-            let task = interface.t5_task();
-            return Cost {
-                base: Mct::new(task.base.get() + interface.t5_step().get()),
-                ..task.clone()
-            };
-        }
         Probe::T4Pass => return Cost::fixed(interface.handler(Rupt::T4).tick.expect("T4RUPT has a `pass`").pass),
         Probe::T4Send => return Cost::fixed(interface.handler(Rupt::T4).tick.expect("T4RUPT has a `send`").send),
         Probe::Due(due) => {
@@ -2986,7 +2961,6 @@ fn the_runtime_costs_what_the_interface_declares() {
         assert!(probes.contains(&Probe::Rupt(rupt)), "{} isn't measured", rupt.name());
     }
     assert!(probes.contains(&Probe::T5Task), "T5RUPT's task isn't measured");
-    assert!(probes.contains(&Probe::T5Step), "T5RUPT's step isn't measured");
     assert!(probes.contains(&Probe::T4Pass), "T4RUPT's pass isn't measured");
     assert!(probes.contains(&Probe::T4Send), "T4RUPT's send isn't measured");
     for due in [Due::Wake, Due::Disarmed, Due::Task] {
@@ -3098,9 +3072,8 @@ fn an_undercount_fails() {
         (Probe::Rupt(Rupt::T3), under(1, 0, true), "Rupt(T3) \"not due, wrapped\" at"),
         (Probe::Due(Due::Task), under(0, 1, true), "Due(Task): measured"),
         (Probe::Idle, under(1, 0, true), "Idle: measured"),
-        // T5RUPT's armed run, and its step: `task` and `step` are each the worst measured.
+        // T5RUPT's armed run: `task` is the worst measured.
         (Probe::T5Task, under(1, 0, true), "T5Task \"armed\" at"),
-        (Probe::T5Step, under(1, 0, true), "T5Step \"armed, its step pending\" at"),
     ];
     let cases = cases
         .into_iter()

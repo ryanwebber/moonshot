@@ -588,7 +588,7 @@ fn select_abort_script() -> Script {
     [2, 3, 4, 5].into_iter().fold(script, |script, hit| {
         script.at(
             When::Point {
-                label: "SELTWORD".into(),
+                label: "SELTSTEP".into(),
                 hit,
             },
             Action::Gojam,
@@ -600,8 +600,8 @@ fn select_abort_script() -> Script {
 /// program running, nor the root it ends: the abort path finishes the select SELPROG names, as
 /// SELBUSY says it was cut, writing every row to step; then it drops the save, ends MAIN, clearing
 /// its row's bits so no step starts it again, and selects the staged program (here none, as SAFE
-/// is an abort program). Each select writes SELTODO's one word at SELTWORD once; PROGINIT's is hit
-/// 1, and the GOJAMs land at each try of the save's, after SELPROG names SAFE and before SELTODO is
+/// is an abort program). Each select comes to its step 4, SELTSTEP, once; PROGINIT's is hit 1, and
+/// the GOJAMs land at each try of the save's, after SELPROG names SAFE and before SELTODO is
 /// written, so OLD's stop is left to the abort path's finish.
 #[test]
 fn an_escalation_in_a_select_finishes_the_select() {

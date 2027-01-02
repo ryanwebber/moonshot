@@ -47,16 +47,40 @@ state finish () {
     $tests::set_raw(slot: 4, value: saturate((n.v[1] * 100 / 1m/s) as int));
     $tests::set_raw(slot: 5, value: saturate((n.v[2] * 100 / 1m/s) as int));
     $tests::set_raw(slot: 6, value: saturate(((n.at - 76_000cs) / 1cs) as int));
-    $core::stop(ROD);
-    $core::disarm(DAP);
+    $core::disarm(DAPV);   // the DAP's slice that fires the jets
     if handover.mass == 0.0kg {
         goto $tests::fail(code: 1);
     }
     goto over_site;
 }
 
-// The teardown goes a stop a state, each with a check: a save commits its state's requests
-// under the rupt lock, and one at a time keeps that short for the jobs above CHECK.
+// The teardown goes a stop or disarm a state: a save commits its state's requests under the rupt
+// lock, and one at a time keeps that short for the jobs above CHECK. ROD goes last, so that the
+// LM goes on descending at the rate it holds until the run ends.
+state dap_read_off () {
+    $core::disarm(DAPREAD);
+    goto dap_err_off;
+}
+
+state dap_err_off () {
+    $core::disarm(DAPERR);
+    goto dap_rate_off;
+}
+
+state dap_rate_off () {
+    $core::disarm(DAPRATE);
+    goto dap_pu_off;
+}
+
+state dap_pu_off () {
+    $core::disarm(DAPPU);
+    goto rod_off;
+}
+
+state rod_off () {
+    $core::stop(ROD);
+    goto $tests::pass;
+}
 
 // Navigation's, at the handover: over the site, 30 m up, descending at 1 m/s.
 state over_site () {
@@ -77,7 +101,7 @@ state verdict () {
     if vdg < -1.5m/s or vdg > -0.5m/s {
         goto $tests::fail(code: 4);
     }
-    goto $tests::pass;
+    goto dap_read_off;
 }
 
 state test () {

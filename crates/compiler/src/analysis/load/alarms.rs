@@ -109,7 +109,7 @@ impl Check<'_> {
     /// Check 1 and 4: every stretch the job code has, and the runtime's.
     fn stretches(&mut self, interface: &Interface, background: u64) -> Option<u64> {
         let rows = self.lir.jobs.len() + self.lir.tasks.len();
-        let step = (self.timing.walk.get() - self.t5_steps()).div_ceil(u64::try_from(rows).expect("rows fit"));
+        let step = self.timing.walk.get().div_ceil(u64::try_from(rows).expect("rows fit"));
         let runtime = [
             ("the dispatch into a job", self.timing.dispatch.1.get()),
             (

@@ -236,10 +236,6 @@ pub struct Timing {
     pub switch: Mct,
     /// A select's walk, which [`Timing::switch`] includes: a switch carries it only once a select.
     pub walk: Mct,
-    /// What T5RUPT runs of [`Timing::walk`] for each T5 row some program lists
-    /// (`Lir::listed_t5`): the row left to step by the select, which T5RUPT steps if its run
-    /// comes before `CHANJOB` does (the interface's `step`).
-    pub t5_step: Mct,
     /// Each job's longest run, in `Lir::jobs` order: the longest way from a switch point (where a
     /// segment starts, or past a yield) to the next (a yield's call, a sleep, a leave), crossing
     /// state entries, its dispatch before it included (load.md 8.3). `None` if a run can't be
@@ -249,6 +245,8 @@ pub struct Timing {
     pub activations: Vec<Activation>,
     pub jobs: usize,
     pub tasks: usize,
+    /// The T5 tasks (`Quantity::T5`).
+    pub t5: usize,
     /// Whether a job interprets (`Quantity::Interpreting`).
     pub interpreting: bool,
 }
@@ -293,6 +291,7 @@ impl Timing {
         cost.at(|q| match q {
             Quantity::Jobs => jobs,
             Quantity::Tasks => tasks,
+            Quantity::T5 => self.t5 as u64,
             Quantity::Timers => jobs - 1 + tasks,
             Quantity::Steps => STEPS,
             Quantity::Interpreting => u64::from(self.interpreting),
@@ -498,6 +497,7 @@ impl<'a> Analysis<'a> {
         cost.at(|q| match q {
             Quantity::Jobs => jobs,
             Quantity::Tasks => tasks,
+            Quantity::T5 => self.lir.t5_tasks().len() as u64,
             Quantity::Timers => jobs - 1 + tasks,
             Quantity::Steps => STEPS,
             Quantity::Interpreting => u64::from(self.interpreting),
@@ -593,16 +593,12 @@ impl<'a> Analysis<'a> {
             } else {
                 self.select_walk()
             },
-            t5_step: if self.mutation == Some(Mutation::FreeSwitch) {
-                Mct::new(0)
-            } else {
-                self.t5_step()
-            },
             dispatch: self.dispatch.clone(),
             runs,
             activations,
             jobs: self.lir.jobs.len(),
             tasks: self.lir.tasks.len(),
+            t5: self.lir.t5_tasks().len(),
             interpreting: self.interpreting,
         }
     }
@@ -1029,8 +1025,8 @@ impl<'a> Analysis<'a> {
     /// program has no bits, so no walk steps it). A step is at most `TASKARM`'s bound, which holds
     /// a task row's stop and arm at now (a job row's stop and start cost less), plus its scan,
     /// `SELSTEP_SCAN` and `SELSTEP_WORD` for each mask word; then the scan that finds none left,
-    /// `SELSTEP_WORD` a word. Nothing in a program that never selects. With T5 tasks some program
-    /// lists, T5RUPT's `step` for each ([`Self::t5_step`]).
+    /// `SELSTEP_WORD` a word. Nothing in a program that never selects. The select steps a T5
+    /// task's row itself, in its own cost (`Lir::listed_rows` leaves them out).
     fn select_walk(&self) -> Mct {
         let selects = (0..self.graph.nodes.len()).any(|n| matches!(self.call(n), Some((Symbol::Selectp | Symbol::Selectt, _))));
         if !selects {
@@ -1043,20 +1039,7 @@ impl<'a> Analysis<'a> {
             .get()
             + SELSTEP_SCAN
             + words;
-        Mct::new(rows * step + words + self.t5_step().get() * self.lir.listed_t5() as u64)
-    }
-
-    /// What a select adds to the next T5RUPT run of each T5 task's row some program lists, once:
-    /// T5RUPT steps the row if the select left it to step (`STCATCH`, runtime/adapted/t5disp.agc),
-    /// the interface's `step` over its `task`. Nothing in a program that never selects, or whose
-    /// T5 tasks no program lists: a row in no program has no bits, so no select leaves it to step.
-    fn t5_step(&self) -> Mct {
-        let selects = (0..self.graph.nodes.len()).any(|n| matches!(self.call(n), Some((Symbol::Selectp | Symbol::Selectt, _))));
-        if selects && self.lir.listed_t5() > 0 {
-            self.interface.t5_step()
-        } else {
-            Mct::new(0)
-        }
+        Mct::new(rows * step + words)
     }
 
     fn dispatch(&self) -> Mct {

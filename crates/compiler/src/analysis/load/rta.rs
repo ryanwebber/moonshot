@@ -224,7 +224,7 @@ impl Check<'_> {
         // dispatch apart.
         let words = SELSTEP_WORD * u64::try_from(self.lir.select_words()).expect("words fit");
         let rows = u64::try_from(self.lir.listed_rows().max(1)).expect("rows fit");
-        let step = (self.timing.walk.get() - self.t5_steps()).saturating_sub(words) / rows;
+        let step = self.timing.walk.get().saturating_sub(words) / rows;
         let blocking = self
             .timing
             .stretches
@@ -571,23 +571,6 @@ impl Check<'_> {
         let round = self.t5rupt(interface);
         let passes = round.passes(w);
         sum += passes * 3 * round.cost;
-        // T5RUPT's step of a T5 task's row, once a select for each listed one: at most one a run,
-        // and those of each select that can leave them, a task's in the window or the one before
-        // it. A job's select in the window is its walk, which holds the steps
-        // (wcet::Timing::t5_step).
-        let step = self.timing.t5_step.get();
-        let rows = u64::try_from(self.lir.listed_t5()).expect("rows fit");
-        if step > 0 {
-            let nj = self.lir.jobs.len();
-            let mut selects = 1;
-            for &r in roots.iter().filter(|&&r| r >= nj) {
-                let t = r - nj;
-                if self.burst(&self.roots.task_reached(t).bodies, |m| m.select) > 0 {
-                    selects += self.runs_in(t, w, state)?;
-                }
-            }
-            sum += passes.min(selects * rows) * 3 * step;
-        }
         sum += self.downrupt_in(interface, w);
         sum += 3 * self.timing.at(&interface.handler(Rupt::Stub).cost).get();
         Some(sum + counters_in(interface, w))
@@ -668,21 +651,15 @@ impl Check<'_> {
         }
     }
 
-    /// T5RUPT's dearest run with a T5 task, less the task's code, in thirds: its `task`, with
-    /// the step a select can leave it ([`Self::t5rupt`] and `wcet::Timing::t5_step`).
+    /// T5RUPT's dearest run with a T5 task, less the task's code, in thirds: its `task`
+    /// ([`Self::t5rupt`]). The select steps a T5 task's row itself, so no run has one to step.
     pub(super) fn t5_run(&self, interface: &Interface) -> u64 {
-        3 * (self.t5rupt(interface).cost + self.timing.t5_step.get())
+        3 * self.t5rupt(interface).cost
     }
 
     /// T5 task `t`'s longest T5RUPT run, in thirds: its own code and T5RUPT's.
     pub(super) fn t5_task_run(&self, interface: &Interface, state: &State, t: usize) -> u64 {
         self.task_run(t, state.steps[t]) + self.t5_run(interface)
-    }
-
-    /// The steps T5RUPT can take after one select, in mct: one for each T5 row some program lists
-    /// (`wcet::Timing::t5_step`), each in its own run.
-    pub(super) fn t5_steps(&self) -> u64 {
-        self.timing.t5_step.get() * u64::try_from(self.lir.listed_t5()).expect("rows fit")
     }
 
     /// What a run of task `t` costs besides its own code, in mct: T3RUPT's and its due entry's. A

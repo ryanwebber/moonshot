@@ -524,11 +524,10 @@ fn a_response_past_its_limit_is_reported_as_over_not_as_no_bound() {
 }
 
 #[test]
-fn a_select_charges_t5rupt_s_step_once_in_its_walk_and_in_the_t5_run() {
-    // MAIN's selects move DAP, the T5 task, in and out of the program, so each can leave its row
-    // to step, which T5RUPT's next run takes (STCATCH) if CHANJOB's walk hasn't. With OTHER2 in
-    // its place, armed so that it keeps its row, the rows and words are the same, and no select
-    // leaves DAP a step.
+fn a_select_leaves_no_step_to_t5rupt_or_the_walk() {
+    // MAIN's selects move DAP, the T5 task, in and out of the program. The select steps DAP's row
+    // itself (T5SEL), so neither CHANJOB's walk nor T5RUPT's run holds a step for it: with DAP in
+    // no program, the walk and DAP's response come out the same.
     let source = |p2: &str| {
         format!(
             "task DAP (every: 10cs, timer: Timer::T5) {{ sub run () {{ }} }}\n\
@@ -540,14 +539,9 @@ fn a_select_charges_t5rupt_s_step_once_in_its_walk_and_in_the_t5_run() {
              state back () {{ $core::select(P1); done; }}\n"
         )
     };
-    let (listed, unlisted) = (compiled(&source("DAP")), compiled(&source("OTHER2")));
-    let step = crate::interface::interface().t5_step().get();
-    assert!(step > 0, "T5RUPT's step isn't declared");
+    let (listed, unlisted) = (compiled(&source("DAP")), compiled(&source("OTHER")));
     let (a, b) = (listed.timing().unwrap(), unlisted.timing().unwrap());
-    assert_eq!((a.t5_step.get(), b.t5_step.get()), (step, 0));
-    assert_eq!(a.walk.get(), b.walk.get() + step, "the walk holds the step once");
-    // DAP's response waits for the same things in both builds, and in the listed one its T5RUPT
-    // run holds the step: one more step's worth, not one every run.
+    assert_eq!(a.walk.get(), b.walk.get(), "the walk differs");
     let response = |c: &Compilation| {
         let lir = c.lir().unwrap();
         let t = lir.tasks.iter().position(|t| c.interner.get(t.name) == "DAP").unwrap();
@@ -562,9 +556,7 @@ fn a_select_charges_t5rupt_s_step_once_in_its_walk_and_in_the_t5_run() {
         };
         (bound, responses.blocking)
     };
-    let (with, without) = (response(&listed), response(&unlisted));
-    assert_eq!(with.1, without.1, "the blocking differs");
-    assert_eq!(with.0, without.0 + 3 * step, "DAP's response holds the step once");
+    assert_eq!(response(&listed), response(&unlisted), "DAP's response differs");
 }
 
 /// Each interrupt's latency bound, in thirds, by name.

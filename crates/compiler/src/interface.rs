@@ -62,6 +62,8 @@ impl fmt::Display for Mct {
 pub enum Quantity {
     Jobs,
     Tasks,
+    /// The T5 tasks, the round's rows (`t5`), which every select steps itself (`T5SEL`).
+    T5,
     /// Entries on the timer list.
     Timers,
     /// `TASKNEXT`'s steps: the periods it moves a task's due time on, 1 to 4 (load.md 8.4).
@@ -105,6 +107,7 @@ impl fmt::Display for Quantity {
         f.write_str(match self {
             Quantity::Jobs => "jobs",
             Quantity::Tasks => "tasks",
+            Quantity::T5 => "t5",
             Quantity::Timers => "timers",
             Quantity::Steps => "steps",
             Quantity::Interpreting => "interpreting",
@@ -333,10 +336,6 @@ pub struct Handler {
     /// T5RUPT's run with the program's T5 task, the task's own code aside: `task`. `cost` is its
     /// run when the task doesn't run.
     pub task: Option<Cost>,
-    /// What T5RUPT's run with the T5 task adds when a select left the task's row to step
-    /// (`STCATCH`): `step`. It comes once a select at most, so the load check charges it with the
-    /// select, not every run.
-    pub step: Option<Mct>,
     /// T4RUPT's runs by kind: [`Tick`]. `cost` is the dearest run, the 120 ms one with pinball's
     /// tick (PINT4) at its dearest, which comes at most once each `tick`.
     pub tick: Option<Tick>,
@@ -480,13 +479,6 @@ impl Interface {
             .task
             .as_ref()
             .expect("T5RUPT has a `task`, or it wasn't read")
-    }
-
-    /// T5RUPT's `step`: what its run with the T5 task adds with the task's row left to step by a
-    /// select.
-    #[must_use]
-    pub fn t5_step(&self) -> Mct {
-        self.handlers[&Rupt::T5].step.expect("T5RUPT has a `step`, or it wasn't read")
     }
 
     /// T3RUPT's `per_due`.
@@ -757,7 +749,7 @@ impl<'t> Parser<'t> {
             ("counters", _) => &["cost", "every", "clocks", "overflow"],
             (_, Some(Rupt::T3)) => &["cost", "per_due", "late"],
             (_, Some(Rupt::Stub)) => &["cost", "late"],
-            (_, Some(Rupt::T5)) => &["cost", "every", "task", "step", "late"],
+            (_, Some(Rupt::T5)) => &["cost", "every", "task", "late"],
             (_, Some(Rupt::Down)) => &["cost", "every", "late"],
             _ => &["cost", "every", "pass", "send", "tick", "late"],
         };
@@ -778,7 +770,7 @@ impl<'t> Parser<'t> {
                 return self.fail(format!("`{name}` has no `{field}`"));
             }
         }
-        let (mut cost, mut task, mut pass, mut send, mut step) = (None, None, None, None, None);
+        let (mut cost, mut task, mut pass, mut send) = (None, None, None, None);
         let (mut cs, mut count, mut per_due) = (HashMap::new(), None, None);
         for (field, value) in fields {
             match (field, value) {
@@ -786,8 +778,7 @@ impl<'t> Parser<'t> {
                 ("task", Value::Cost(c)) => task = Some(c),
                 ("pass", Value::Cost(c)) if c.terms.is_empty() && c.square.is_none() => pass = Some(c.base),
                 ("send", Value::Cost(c)) if c.terms.is_empty() && c.square.is_none() => send = Some(c.base),
-                ("step", Value::Cost(c)) if c.terms.is_empty() && c.square.is_none() => step = Some(c.base),
-                ("pass" | "send" | "step", _) => return self.fail(format!("`{field}` is fixed, `Nmct`")),
+                ("pass" | "send", _) => return self.fail(format!("`{field}` is fixed, `Nmct`")),
                 ("every" | "overflow" | "tick" | "late", Value::Centis(n)) => {
                     cs.insert(field, n);
                 }
@@ -824,7 +815,6 @@ impl<'t> Parser<'t> {
                     cost,
                     every: cs.get("every").copied(),
                     task,
-                    step,
                     tick: pass.zip(send).map(|(pass, send)| Tick {
                         pass,
                         send,
@@ -1082,11 +1072,12 @@ impl<'t> Parser<'t> {
                 quantities.push(match self.word()? {
                     "jobs" => Quantity::Jobs,
                     "tasks" => Quantity::Tasks,
+                    "t5" => Quantity::T5,
                     "timers" => Quantity::Timers,
                     "steps" => Quantity::Steps,
                     "interpreting" => Quantity::Interpreting,
                     other => {
-                        return self.fail(format!("`{other}` isn't jobs, tasks, timers, steps or interpreting"));
+                        return self.fail(format!("`{other}` isn't jobs, tasks, t5, timers, steps or interpreting"));
                     }
                 });
             }

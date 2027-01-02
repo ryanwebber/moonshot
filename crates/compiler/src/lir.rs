@@ -554,21 +554,24 @@ impl Lir {
         (0..n).map(|i| (i + 1) * every / n - i * every / n).collect()
     }
 
-    /// The T5 tasks some program lists: the rows a select can leave T5RUPT to step.
+    /// Whether task row `row` is a T5 task's.
     #[must_use]
-    pub fn listed_t5(&self) -> usize {
-        self.t5_tasks()
-            .into_iter()
-            .filter(|&t| self.programs.iter().any(|p| p.tasks.contains(&self.tasks[t].row)))
-            .count()
+    pub fn is_t5(&self, row: TaskRow) -> bool {
+        self.tasks.iter().any(|task| task.row == row && task.timer == hir::Timer::T5)
     }
 
-    /// The rows some program lists (`SELALL`, runtime/sched/select.agc): the rows a select's
-    /// walk steps. A row in no program has no bits, so no select touches it.
+    /// The rows some program lists but T5 tasks' (`SELALL`, runtime/sched/select.agc): the rows
+    /// a select's walk steps. A row in no program has no bits, so no select touches it; the
+    /// select steps a T5 task's row itself (runtime/adapted/t5disp.agc, `T5SEL`).
     #[must_use]
     pub fn listed_rows(&self) -> usize {
         let jobs: std::collections::BTreeSet<Row> = self.programs.iter().flat_map(|p| p.jobs.iter().copied()).collect();
-        let tasks: std::collections::BTreeSet<TaskRow> = self.programs.iter().flat_map(|p| p.tasks.iter().copied()).collect();
+        let tasks: std::collections::BTreeSet<TaskRow> = self
+            .programs
+            .iter()
+            .flat_map(|p| p.tasks.iter().copied())
+            .filter(|&row| !self.is_t5(row))
+            .collect();
         jobs.len() + tasks.len()
     }
 
