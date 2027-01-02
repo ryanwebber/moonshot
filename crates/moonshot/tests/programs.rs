@@ -699,6 +699,39 @@ fn examples_are_in_the_readme() {
     );
 }
 
+/// examples/p66.moon and examples/descent.moon fly the same DAP, ROD and navigation: each part
+/// is a block between `// shared: <name>` and `// end shared: <name>` lines, the same text in
+/// both files, as there are no modules of a program's own to share it through.
+#[test]
+fn p66_and_descent_share_their_code() {
+    fn blocks(file: &str) -> Vec<(String, String)> {
+        let text = std::fs::read_to_string(Path::new(REPO_ROOT).join(file)).unwrap();
+        let mut blocks = Vec::new();
+        let mut rest = text.as_str();
+        while let Some((_, after)) = rest.split_once("\n// shared: ") {
+            let (name, _) = after.split_once('\n').unwrap();
+            let end = format!("\n// end shared: {name}\n");
+            let (block, tail) = after
+                .split_once(end.as_str())
+                .unwrap_or_else(|| panic!("{file}: `shared: {name}` has no `end shared: {name}`"));
+            blocks.push((name.to_string(), block.to_string()));
+            rest = tail;
+        }
+        blocks
+    }
+    let p66 = blocks("examples/p66.moon");
+    let descent = blocks("examples/descent.moon");
+    let names = |blocks: &[(String, String)]| blocks.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+    assert!(!p66.is_empty(), "examples/p66.moon has no shared blocks");
+    assert_eq!(names(&p66), names(&descent), "the two files share different blocks");
+    for ((name, a), (_, b)) in p66.iter().zip(&descent) {
+        assert!(
+            a == b,
+            "the shared block `{name}` differs between examples/p66.moon and examples/descent.moon"
+        );
+    }
+}
+
 /// examples/time_to_ground.moon is example 16.1 of docs/semantics.md, so the example the
 /// design shows is one that runs. Its code block ends with the `// expect:` line, which the
 /// file has in its header instead.

@@ -733,17 +733,34 @@ job SAFING (priority: 30) {
 
 // ── The DAP ─────────────────────────────────────────────────────────────────
 
-// The digital autopilot's attitude hold, every 100 ms in two T5 tasks that both programs list
-// (tests/programs/dap_hold.moon tests it in one, and says how it works): DAPREAD reads the CDUs
-// and works out the rates and the attitude error, and DAPFIRE, which the T5 round runs 5 cs
+// What the DAP (below) works from, which guidance writes: here P64 and P66 both hold the thrust
+// axis vertical, stable-member X, as the simplifications above need. GUILD reads the valves and
+// works out the gimbal-to-body elements every 2 s and ROD each second, as Luminary's RCSMON reads
+// the valves every 480 ms and T4RUPT works out GPMATRIX, since the attitude changes slowly next
+// to a DAP cycle: decoding them in the DAP every cycle, or in a task of its own, would take ROD's
+// wake past its second.
+var commanded: Cdus = Cdus { x: 0.0rev, y: 0.0rev, z: 0.0rev };   // GUILD's in P64, ROD's in P66
+var jets5: int = 0o377;       // GUILD's in P64, ROD's in P66
+var jets6: int = 0o377;
+var gp: Gp = Gp { m11: 0.0, m21: ~0.99994, m31: 0.0, m22: 0.0, m32: ~0.99994 };   // GUILD's in P64, ROD's in P66
+
+// shared: dap
+// From here to `end shared: dap` the text is examples/p66.moon's and examples/descent.moon's
+// alike, word for word (programs.rs's `p66_and_descent_share_their_code` checks it): the
+// language has no modules of a program's own to share it through yet.
+
+// The digital autopilot's attitude hold, every 100 ms in two T5 tasks that every flying program
+// lists (tests/programs/dap_hold.moon tests it in one, and says how it works): DAPREAD reads the
+// CDUs and works out the rates and the attitude error, and DAPFIRE, which the T5 round runs 5 cs
 // later, picks the jets and fires them. Neither runs longer than DOWNRUPT's 20 ms period, as the
 // two in one task did, so the downlist loses no word pair in flight. Guidance commands the
-// attitude: here P64 and P66 both hold the thrust axis vertical, stable-member X, as the
-// simplifications above need. With the RHC out of detent the crew commands a rate instead, a
-// fixed one about each axis the stick is pushed along, as Luminary's ATT HOLD does with the
-// stick's switches (its proportional rate reads the RHC's counters, which we don't), and once
-// it is let go the DAP holds the attitude it was at. It fires only the jets the isolation
-// valves leave: a U or V pair with a jet closed fires the other alone.
+// attitude, `commanded`, and keeps the gimbal-to-body elements `gp` and the jets the crew's
+// isolation valves leave (channel 32), `jets5` and `jets6`, up to date. With the RHC out of
+// detent the crew commands a rate instead, a fixed one about each axis the stick is pushed
+// along, as Luminary's ATT HOLD does with the stick's switches (its proportional rate reads the
+// RHC's counters, which we don't), and once it is let go the DAP holds the attitude it was at.
+// It fires only the jets the isolation valves leave: a U or V pair with a jet closed fires the
+// other alone.
 
 type Angle = $imu::Angle;
 type Cdus  = $imu::Cdus;
@@ -774,7 +791,6 @@ const P_SLACK:   Turn  = ~0.53deg/s;
 const UV_RHC:    Turn  = ~1.0deg/s;
 const UV_SLACK:  Turn  = ~0.23deg/s;
 
-var commanded: Cdus = Cdus { x: 0.0rev, y: 0.0rev, z: 0.0rev };   // GUILD's in P64, ROD's in P66
 var last_x: Angle = 0.0rev;   // DAPREAD's: this cycle's CDUs and time
 var last_y: Angle = 0.0rev;
 var last_z: Angle = 0.0rev;
@@ -799,16 +815,9 @@ var manual: bool = false;     // DAPREAD's: whether the crew has steered, so the
 var rate_p: Turn = 0.0rev/s;  // DAPREAD's: the body rates, for DAPFIRE and the downlist
 var rate_q: Turn = 0.0rev/s;
 var rate_r: Turn = 0.0rev/s;
-// The jets the crew's isolation valves leave (channel 32), which the DAP fires with: GUILD
-// reads them every 2 s and ROD each second, as Luminary's RCSMON does every 480 ms. Decoding them
-// in the DAP every cycle, or in a task of its own, would take ROD's wake past its second.
-var jets5: int = 0o377;       // GUILD's in P64, ROD's in P66
-var jets6: int = 0o377;
 
-// The gimbal-to-body elements the DAP turns CDUs with, Luminary's GPMATRIX: GUILD and ROD work them out
-// each pass, as T4RUPT does every 480 ms, since the attitude changes slowly next to a DAP cycle.
+// The gimbal-to-body elements the DAP turns CDUs with, Luminary's GPMATRIX.
 type Gp = $att::Gp;
-var gp: Gp = Gp { m11: 0.0, m21: ~0.99994, m31: 0.0, m22: 0.0, m32: ~0.99994 };   // GUILD's in P64, ROD's in P66
 
 sub decide(e: Angle, w: Turn, over: Turn, under: Turn, brake: Gain, band: Angle) -> Fire {
     if w > over {
@@ -952,6 +961,9 @@ task DAPFIRE (every: 10cs, timer: Timer::T5) {
         $rcs::fire_axes(jets: Jets { ch5: jets5, ch6: jets6 }, p: p, u: u, v: v);
     }
 }
+
+// end shared: dap
+
 // ── The GTS trim ────────────────────────────────────────────────────────────
 
 // The trim gimbal (GTS, docs/nassp.md 1b). With the CoG off the thrust axis the DPS torques the

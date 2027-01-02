@@ -214,9 +214,6 @@ var targets: Targets = Targets {
 // for the downlist.
 var ttf: Tgo = 0.0s;
 
-// The attitude the DAP holds: GUIDE's.
-var commanded: Cdus = Cdus { x: 0.0rev, y: 0.0rev, z: 0.0rev };
-
 // A target `up` and `down` of the site, in its frame `x` (up) and `z` (downrange).
 sub target(x: Dir, z: Dir, up: dp<B24, m>, down: dp<B24, m>, vup: dp<B13, m/s>, vdown: dp<B13, m/s>) -> Target {
     let r = (RLS + (x * up) as Position + (z * down) as Position) as Position;
@@ -254,6 +251,15 @@ sub attitude(a: Accel, y: Angle) -> Cdus {
     let uz: sp<B1> = u[2] as sp<B1>;
     let once = inner(y: y, ux: ux, uz: uz);
     return Cdus { x: 0.0rev, y: inner(y: once, ux: ux, uz: uz), z: saturate(((u[1] as sp<B1>) * RAD) as Angle) };
+}
+
+// What the DAP works from besides the attitude: the gimbal-to-body elements, and the jets the
+// crew's isolation valves leave.
+sub for_dap() {
+    gp = $att::gimbal_to_body(cdus: $imu::cdus());
+    let open = $rcs::open();
+    jets5 = open.ch5;
+    jets6 = open.ch6;
 }
 
 // The throttle: `want` is what guidance asks for, `ftp` whether the engine is at FTP.
@@ -299,6 +305,7 @@ job GUIDE (priority: 25, period: 400cs) {
         $dps::engine_on();
         $dps::set_thrust(value: F_IGN);
         commanded = $imu::cdus();
+        for_dap();
         let n = nav;
         let x = unit(RLS);
         let z = unit(cross(cross(unit(n.r), unit(n.v)), x));
@@ -333,6 +340,7 @@ state steer (ignition: time, mass: Mass, ftp: bool, f: Thrust, due: time) {
         a = law(n: n, t: targets.low, tgo: low);
     }
     commanded = attitude(a: a, y: commanded.y);
+    for_dap();
     let thrust = thrust_for(want: saturate(m * abs(a)), ftp: ftp, since: wrap(n.at - ignition));
     let full = thrust == FTP;
     $dps::set_thrust(value: thrust);
@@ -396,6 +404,7 @@ state glide (ignition: time, mass: Mass, f: Thrust, due: time) {
     ttf = tgo;
     let a = law(n: n, t: site, tgo: tgo);
     commanded = attitude(a: a, y: commanded.y);
+    for_dap();
     let want: Thrust = saturate(m * abs(a));
     let thrust = ranged(want: want);
     $dps::set_thrust(value: thrust);
@@ -459,6 +468,7 @@ state rodcomp (hdot: Vel, pipas: vec<int>, at: time, vdgvert: Cmd, clicks_seen: 
     $dps::set_thrust(value: f);
     let m = saturate(mass - (f / VE * dt) as Kg);
     vdg = cmd;
+    for_dap();
 
     goto wait_until(time: due) then goto rodcomp(hdot: rate, pipas: [p.x, p.y, p.z], at: p.at,
         vdgvert: cmd, clicks_seen: clicks, mass: m, due: due + 100cs);
@@ -501,15 +511,46 @@ state change_program (number: $dsky::ProgramNumber) {
 
 // ── The DAP: p66's attitude hold ────────────────────────────────────────────
 
+// What the DAP (below) works from, which guidance writes: GUIDE each pass, every 4 s, and ROD
+// each second. The attitude changes slowly next to a DAP cycle, and the gimbal-to-body elements
+// don't depend on the inner gimbal at all, the one P63 and P64 turn.
+var commanded: Cdus = Cdus { x: 0.0rev, y: 0.0rev, z: 0.0rev };   // GUIDE's in P63 and P64, ROD's in P66
+var jets5: int = 0o377;       // GUIDE's in P63 and P64, ROD's in P66
+var jets6: int = 0o377;
+var gp: Gp = Gp { m11: 0.0, m21: ~0.99994, m31: 0.0, m22: 0.0, m32: ~0.99994 };   // GUIDE's in P63 and P64, ROD's in P66
+
+// shared: dap
+// From here to `end shared: dap` the text is examples/p66.moon's and examples/descent.moon's
+// alike, word for word (programs.rs's `p66_and_descent_share_their_code` checks it): the
+// language has no modules of a program's own to share it through yet.
+
+// The digital autopilot's attitude hold, every 100 ms in two T5 tasks that every flying program
+// lists (tests/programs/dap_hold.moon tests it in one, and says how it works): DAPREAD reads the
+// CDUs and works out the rates and the attitude error, and DAPFIRE, which the T5 round runs 5 cs
+// later, picks the jets and fires them. Neither runs longer than DOWNRUPT's 20 ms period, as the
+// two in one task did, so the downlist loses no word pair in flight. Guidance commands the
+// attitude, `commanded`, and keeps the gimbal-to-body elements `gp` and the jets the crew's
+// isolation valves leave (channel 32), `jets5` and `jets6`, up to date. With the RHC out of
+// detent the crew commands a rate instead, a fixed one about each axis the stick is pushed
+// along, as Luminary's ATT HOLD does with the stick's switches (its proportional rate reads the
+// RHC's counters, which we don't), and once it is let go the DAP holds the attitude it was at.
+// It fires only the jets the isolation valves leave: a U or V pair with a jet closed fires the
+// other alone.
+
 type Angle = $imu::Angle;
 type Cdus  = $imu::Cdus;
-type Gp    = $att::Gp;
+type Jets  = $rcs::Jets;
 type Turn  = sp<B-4, rev/s>;
 type Gain  = sp<B7, s2/rev>;
-type Fire  = int in -1 .. 1;
+type Fire  = $rcs::Torque;
 
 const PER_CYCLE: sp<B4, Hz> = 10.0Hz;
-const LEAD:      sp<B0, s> = ~0.2s;
+// How far ahead `decide` looks along the rate: 0.3 s, where one task that read and fired at once
+// got by with 0.2, as DAPFIRE fires 5 cs after DAPREAD read the attitude (0.25 lands marginally).
+const LEAD:      sp<B0, s> = ~0.3s;
+const HALF:      sp<B0> = 0.5;
+// P: 4 jets, a kick of 1.06 deg/s a firing; U and V: 2 jets, 0.46 deg/s. MAX_RATE is 2 deg/s,
+// and OVER and UNDER are it plus and less half a kick. BRAKE is 1/(2 · the kick's deg/s²).
 const P_BAND:    Angle = ~1.0deg;
 const P_OVER:    Turn  = ~2.53deg/s;
 const P_UNDER:   Turn  = ~1.47deg/s;
@@ -518,63 +559,80 @@ const UV_BAND:   Angle = ~0.5deg;
 const UV_OVER:   Turn  = ~2.23deg/s;
 const UV_UNDER:  Turn  = ~1.77deg/s;
 const UV_BRAKE:  Gain  = ~78.3s2/rev;
+// The RHC commands 2 deg/s about P, and about U and V 1 deg/s for each of pitch and roll (halved,
+// as U and V are), held to within half a kick.
+const P_RHC:     Turn  = ~2.0deg/s;
+const P_SLACK:   Turn  = ~0.53deg/s;
+const UV_RHC:    Turn  = ~1.0deg/s;
+const UV_SLACK:  Turn  = ~0.23deg/s;
 
-// The DAP's pass, in five T5 tasks of one round, a slice each 2 cs, as Luminary splits its pass
-// into PAXIS and QRAXIS, so that no T5RUPT run holds interrupts off long: DAPREAD reads the
-// CDUs, DAPERR turns the attitude error into body axes and DAPRATE the rates, DAPPU decides the
-// P and U axes' jets, and DAPV the V axis's, and fires them all. Each hands on what it works out
-// in its own vars, a word each, as a task stores (E0919).
-var last_x: Angle = 0.0rev;   // DAPREAD's: this cycle's CDUs and time, and what they moved
+var last_x: Angle = 0.0rev;   // DAPREAD's: this cycle's CDUs and time
 var last_y: Angle = 0.0rev;
 var last_z: Angle = 0.0rev;
 var last_at: time = 0cs;
-var dx: Angle = 0.0rev;
-var dy: Angle = 0.0rev;
-var dz: Angle = 0.0rev;
-var steady: bool = false;     // DAPREAD's: whether this cycle came 9 to 11 cs after the last
-var m11: sp<B0> = 0.0;        // DAPREAD's: the gimbal-to-body elements (Gp)
-var m21: sp<B0> = 0.0;
-var m31: sp<B0> = 0.0;
-var m22: sp<B0> = 0.0;
-var m32: sp<B0> = 0.0;
-var ep: Angle = 0.0rev;       // DAPERR's: the attitude error in body axes, P, U and V
+// What DAPREAD found this cycle, for DAPFIRE: the crew steering, the RHC out of detent; the
+// attitude error to hold; or no rates, as the cycle didn't come 9 to 11 cs after the last (the
+// first, or after a restart), so DAPFIRE fires nothing.
+enum Mode { Steering, Holding, Unsteady }
+var mode: Mode = Mode::Unsteady;   // DAPREAD's
+var ep: Angle = 0.0rev;       // DAPREAD's: the attitude error in body axes, P, U and V
 var eu: Angle = 0.0rev;
 var ev: Angle = 0.0rev;
-var dp: Angle = 0.0rev;       // DAPRATE's: the rates in body axes, a cycle's
-var du: Angle = 0.0rev;
-var dv: Angle = 0.0rev;
-var want_p: Fire = 0;         // DAPPU's: the P and U axes' jets
-var want_u: Fire = 0;
-var fired_p: Fire = 0;        // DAPV's: what each axis fired last cycle
-var fired_u: Fire = 0;
-var fired_v: Fire = 0;
+var fired_p: Fire = Fire::None;   // DAPFIRE's: which way each axis fired last cycle
+var fired_u: Fire = Fire::None;
+var fired_v: Fire = Fire::None;
+var shots_u: int = 0;          // DAPFIRE's: the U and V firings, + less −, wrapping, for the GTS trim
+var shots_v: int = 0;
+var hold_x: Angle = 0.0rev;   // DAPREAD's: the CDUs where the crew last let the RHC go
+var hold_y: Angle = 0.0rev;
+var hold_z: Angle = 0.0rev;
+var manual: bool = false;     // DAPREAD's: whether the crew has steered, so the DAP holds there
+var rate_p: Turn = 0.0rev/s;  // DAPREAD's: the body rates, for DAPFIRE and the downlist
+var rate_q: Turn = 0.0rev/s;
+var rate_r: Turn = 0.0rev/s;
+
+// The gimbal-to-body elements the DAP turns CDUs with, Luminary's GPMATRIX.
+type Gp = $att::Gp;
 
 sub decide(e: Angle, w: Turn, over: Turn, under: Turn, brake: Gain, band: Angle) -> Fire {
     if w > over {
-        return -1;
+        return Fire::Minus;
     }
     if w < -over {
-        return 1;
+        return Fire::Plus;
     }
     let braked = saturate(e - saturate((w * abs(w) * brake) as Angle));
     let ahead = saturate(braked - saturate((w * LEAD) as Angle));
     if ahead > band and w <= under {
-        return 1;
+        return Fire::Plus;
     }
     if ahead < -band and w >= -under {
-        return -1;
+        return Fire::Minus;
     }
-    return 0;
+    return Fire::None;
 }
 
-sub torque(n: int in -2 .. 2) -> $rcs::Torque {
+// The RHC's rate command: fire to bring the rate `w` to `n` times `rate`, once it is more than
+// `slack` off.
+sub chase(w: Turn, n: int in -2 .. 2, rate: Turn, slack: Turn) -> Fire {
+    var want: Turn = 0.0rev/s;
     if n > 0 {
-        return $rcs::Torque::Plus;
+        want = rate;
     }
     if n < 0 {
-        return $rcs::Torque::Minus;
+        want = -rate;
     }
-    return $rcs::Torque::None;
+    if n > 1 or n < -1 {
+        want = saturate(want + want);
+    }
+    let off = saturate(w - want);
+    if off > slack {
+        return Fire::Minus;
+    }
+    if off < -slack {
+        return Fire::Plus;
+    }
+    return Fire::None;
 }
 
 task DAPREAD (every: 10cs, timer: Timer::T5) {
@@ -582,94 +640,108 @@ task DAPREAD (every: 10cs, timer: Timer::T5) {
         let c = $imu::task_cdus();
         let at = $clock::now();
         let gap = wrap(at - last_at);
-        dx = wrap(c.x - last_x);
-        dy = wrap(c.y - last_y);
-        dz = wrap(c.z - last_z);
+        let moved = Cdus { x: wrap(c.x - last_x), y: wrap(c.y - last_y), z: wrap(c.z - last_z) };
         last_x = c.x;
         last_y = c.y;
         last_z = c.z;
         last_at = at;
-        steady = gap >= 9cs and gap <= 11cs;
-        if not steady {
+        let now_steady = gap >= 9cs and gap <= 11cs;
+        if not now_steady {
+            mode = Mode::Unsteady;
             return;
         }
-        let m = $att::gimbal_to_body(cdus: c);
-        m11 = m.m11;
-        m21 = m.m21;
-        m31 = m.m31;
-        m22 = m.m22;
-        m32 = m.m32;
-    }
-}
-
-task DAPERR (every: 10cs, timer: Timer::T5) {
-    sub run() {
-        if not steady {
+        let m = gp;
+        let d = $att::to_body(m: m, d: moved);
+        rate_p = saturate((d.p * PER_CYCLE) as Turn);
+        rate_q = saturate((d.q * PER_CYCLE) as Turn);
+        rate_r = saturate((d.r * PER_CYCLE) as Turn);
+        if $lm::rhc_out() {
+            mode = Mode::Steering;
+            hold_x = c.x;
+            hold_y = c.y;
+            hold_z = c.z;
+            manual = true;
             return;
         }
-        let want = commanded;
-        let m = Gp { m11: m11, m21: m21, m31: m31, m22: m22, m32: m32 };
-        let e = $att::to_body(m: m, d: Cdus { x: wrap(want.x - last_x), y: wrap(want.y - last_y), z: wrap(want.z - last_z) });
+        mode = Mode::Holding;
+        var want = commanded;
+        if manual {
+            want = Cdus { x: hold_x, y: hold_y, z: hold_z };
+        }
+        let e = $att::to_body(m: m, d: Cdus { x: wrap(want.x - c.x), y: wrap(want.y - c.y), z: wrap(want.z - c.z) });
+        let eq: Angle = (e.q * HALF) as Angle;   // U and V: body Y and Z turned 45°, halved
+        let er: Angle = (e.r * HALF) as Angle;
         ep = e.p;
-        eu = e.q / 2 + e.r / 2;
-        ev = e.r / 2 - e.q / 2;
+        eu = er + eq;
+        ev = er - eq;
     }
 }
 
-task DAPRATE (every: 10cs, timer: Timer::T5) {
+task DAPFIRE (every: 10cs, timer: Timer::T5) {
     sub run() {
-        if not steady {
-            return;
-        }
-        let m = Gp { m11: m11, m21: m21, m31: m31, m22: m22, m32: m32 };
-        let d = $att::to_body(m: m, d: Cdus { x: dx, y: dy, z: dz });
-        dp = d.p;
-        du = d.q / 2 + d.r / 2;
-        dv = d.r / 2 - d.q / 2;
-    }
-}
-
-task DAPPU (every: 10cs, timer: Timer::T5) {
-    sub run() {
-        want_p = 0;
-        want_u = 0;
-        if not steady {
-            return;
-        }
-        if fired_p == 0 {
-            want_p = decide(e: ep, w: saturate((dp * PER_CYCLE) as Turn), over: P_OVER, under: P_UNDER, brake: P_BRAKE, band: P_BAND);
-        }
-        if fired_u == 0 {
-            want_u = decide(e: eu, w: saturate((du * PER_CYCLE) as Turn), over: UV_OVER, under: UV_UNDER, brake: UV_BRAKE, band: UV_BAND);
-        }
-    }
-}
-
-task DAPV (every: 10cs, timer: Timer::T5) {
-    sub run() {
-        if not steady {
-            fired_p = 0;
-            fired_u = 0;
-            fired_v = 0;
+        if mode == Mode::Unsteady {
+            fired_p = Fire::None;
+            fired_u = Fire::None;
+            fired_v = Fire::None;
             $rcs::off();
             return;
         }
-        var v: Fire = 0;
-        if fired_v == 0 {
-            v = decide(e: ev, w: saturate((dv * PER_CYCLE) as Turn), over: UV_OVER, under: UV_UNDER, brake: UV_BRAKE, band: UV_BAND);
+        let wp = rate_p;
+        let hq: Turn = (rate_q * HALF) as Turn;
+        let hr: Turn = (rate_r * HALF) as Turn;
+        let wu: Turn = hr + hq;
+        let wv: Turn = hr - hq;
+        var p = Fire::None;
+        var u = Fire::None;
+        var v = Fire::None;
+        if mode == Mode::Steering {
+            let s = $lm::rhc();
+            if fired_p == Fire::None {
+                p = chase(w: wp, n: s.yaw, rate: P_RHC, slack: P_SLACK);
+            }
+            if fired_u == Fire::None {
+                u = chase(w: wu, n: clamp(s.pitch + s.roll, lo: -2, hi: 2), rate: UV_RHC, slack: UV_SLACK);
+            }
+            if fired_v == Fire::None {
+                v = chase(w: wv, n: clamp(s.roll - s.pitch, lo: -2, hi: 2), rate: UV_RHC, slack: UV_SLACK);
+            }
+        } else {
+            if fired_p == Fire::None {
+                p = decide(e: ep, w: wp, over: P_OVER, under: P_UNDER, brake: P_BRAKE, band: P_BAND);
+            }
+            if fired_u == Fire::None {
+                u = decide(e: eu, w: wu, over: UV_OVER, under: UV_UNDER, brake: UV_BRAKE, band: UV_BAND);
+            }
+            if fired_v == Fire::None {
+                v = decide(e: ev, w: wv, over: UV_OVER, under: UV_UNDER, brake: UV_BRAKE, band: UV_BAND);
+            }
         }
-        let p = want_p;
-        let u = want_u;
+        var du: int in -1 .. 1 = 0;
+        if u == Fire::Plus {
+            du = 1;
+        } else if u == Fire::Minus {
+            du = -1;
+        }
+        var dv: int in -1 .. 1 = 0;
+        if v == Fire::Plus {
+            dv = 1;
+        } else if v == Fire::Minus {
+            dv = -1;
+        }
         fired_p = p;
         fired_u = u;
         fired_v = v;
-        $rcs::fire(yaw: torque(n: p), pitch: torque(n: clamp(u - v, lo: -2, hi: 2)), roll: torque(n: clamp(u + v, lo: -2, hi: 2)));
+        shots_u = wrap(shots_u + du);
+        shots_v = wrap(shots_v + dv);
+        $rcs::fire_axes(jets: Jets { ch5: jets5, ch6: jets6 }, p: p, u: u, v: v);
     }
 }
 
+// end shared: dap
+
 // What the program puts on the LM descent list (semantics 9.5): navigation's state vector
 // and its time, the site, the mass and guidance's time to go, and the attitude the DAP holds,
-// a CDU a word (p66.moon sends the DAP's body rates too). Ground sees them every 2 s.
+// a CDU a word, and the body rates it measured. Ground sees them every 2 s.
 downlist {
     RN: nav.r,
     VN: nav.v,
@@ -680,11 +752,14 @@ downlist {
     CDUXD: commanded.x,
     CDUYD: commanded.y,
     CDUZD: commanded.z,
+    OMEGAP: rate_p,
+    OMEGAQ: rate_q,
+    OMEGAR: rate_r,
 }
 
-program P63 (number: 63) { SERVICER, GUIDE, DAPREAD, DAPERR, DAPRATE, DAPPU, DAPV }
-program P64 (number: 64) { SERVICER, GUIDE, DAPREAD, DAPERR, DAPRATE, DAPPU, DAPV }
-program P66 (number: 66) { SERVICER, ROD, DAPREAD, DAPERR, DAPRATE, DAPPU, DAPV }
+program P63 (number: 63) { SERVICER, GUIDE, DAPREAD, DAPFIRE }
+program P64 (number: 64) { SERVICER, GUIDE, DAPREAD, DAPFIRE }
+program P66 (number: 66) { SERVICER, ROD, DAPREAD, DAPFIRE }
 
 // Not `goto $program::select`, whose target the load check can't see: selected by name, P63 is
 // one of the programs that all list SERVICER, so no select after it starts SERVICER again.
