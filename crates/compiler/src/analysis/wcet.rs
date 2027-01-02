@@ -236,6 +236,9 @@ pub struct Timing {
     pub switch: Mct,
     /// A select's walk, which [`Timing::switch`] includes: a switch carries it only once a select.
     pub walk: Mct,
+    /// The part of [`Timing::walk`] that T5RUPT runs: the T5 task's row left to step by the
+    /// select, which T5RUPT steps if it comes before `CHANJOB` does (the interface's `step`).
+    pub t5_step: Mct,
     /// Each job's longest run, in `Lir::jobs` order: the longest way from a switch point (where a
     /// segment starts, or past a yield) to the next (a yield's call, a sleep, a leave), crossing
     /// state entries, its dispatch before it included (load.md 8.3). `None` if a run can't be
@@ -588,6 +591,11 @@ impl<'a> Analysis<'a> {
                 Mct::new(0)
             } else {
                 self.select_walk()
+            },
+            t5_step: if self.mutation == Some(Mutation::FreeSwitch) {
+                Mct::new(0)
+            } else {
+                self.t5_step()
             },
             dispatch: self.dispatch.clone(),
             runs,
@@ -1020,7 +1028,8 @@ impl<'a> Analysis<'a> {
     /// program has no bits, so no walk steps it). A step is at most `TASKARM`'s bound, which holds
     /// a task row's stop and arm at now (a job row's stop and start cost less), plus its scan,
     /// `SELSTEP_SCAN` and `SELSTEP_WORD` for each mask word; then the scan that finds none left,
-    /// `SELSTEP_WORD` a word. Nothing in a program that never selects.
+    /// `SELSTEP_WORD` a word. Nothing in a program that never selects. With a T5 task some program
+    /// lists, T5RUPT's `step` too ([`Self::t5_step`]).
     fn select_walk(&self) -> Mct {
         let selects = (0..self.graph.nodes.len()).any(|n| matches!(self.call(n), Some((Symbol::Selectp | Symbol::Selectt, _))));
         if !selects {
@@ -1033,7 +1042,26 @@ impl<'a> Analysis<'a> {
             .get()
             + SELSTEP_SCAN
             + words;
-        Mct::new(rows * step + words)
+        Mct::new(rows * step + words) + self.t5_step()
+    }
+
+    /// What a select adds to T5RUPT's next run, once: T5RUPT steps the T5 task's row if the select
+    /// left it to step (`STCATCH`, runtime/adapted/t5disp.agc), the interface's `step` over its
+    /// `task`. Nothing in a program that never selects, or whose T5 task no program lists: a row
+    /// in no program has no bits, so no select leaves it to step.
+    fn t5_step(&self) -> Mct {
+        let selects = (0..self.graph.nodes.len()).any(|n| matches!(self.call(n), Some((Symbol::Selectp | Symbol::Selectt, _))));
+        let listed = self
+            .lir
+            .tasks
+            .iter()
+            .filter(|t| t.timer == crate::hir::Timer::T5)
+            .any(|t| self.lir.programs.iter().any(|p| p.tasks.contains(&t.row)));
+        if selects && listed {
+            self.interface.t5_step()
+        } else {
+            Mct::new(0)
+        }
     }
 
     fn dispatch(&self) -> Mct {

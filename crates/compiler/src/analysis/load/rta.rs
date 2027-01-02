@@ -207,7 +207,7 @@ impl Check<'_> {
         // dispatch apart.
         let words = SELSTEP_WORD * u64::try_from(self.lir.select_words()).expect("words fit");
         let rows = u64::try_from(self.lir.listed_rows().max(1)).expect("rows fit");
-        let step = self.timing.walk.get().saturating_sub(words) / rows;
+        let step = (self.timing.walk.get() - self.timing.t5_step.get()).saturating_sub(words) / rows;
         let blocking = self
             .timing
             .stretches
@@ -567,7 +567,23 @@ impl Check<'_> {
             };
         }
         let (every, cost) = self.t5rupt(interface);
-        sum += w.div_ceil(every * CS) * 3 * cost;
+        let passes = w.div_ceil(every * CS);
+        sum += passes * 3 * cost;
+        // T5RUPT's step of the T5 task's row, once a select: at most one a run, and one for each
+        // select that can leave it, a task's in the window or the one before it. A job's select
+        // in the window is its walk, which holds the step (wcet::Timing::t5_step).
+        let step = self.timing.t5_step.get();
+        if step > 0 {
+            let nj = self.lir.jobs.len();
+            let mut selects = 1;
+            for &r in roots.iter().filter(|&&r| r >= nj) {
+                let t = r - nj;
+                if self.burst(&self.roots.task_reached(t).bodies, |m| m.select) > 0 {
+                    selects += self.runs_in(t, w, state)?;
+                }
+            }
+            sum += passes.min(selects) * 3 * step;
+        }
         sum += self.downrupt_in(interface, w);
         sum += 3 * self.timing.at(&interface.handler(Rupt::Stub).cost).get();
         Some(sum + counters_in(interface, w))
@@ -617,6 +633,12 @@ impl Check<'_> {
             ),
             None => (h.every.expect("T5RUPT always comes"), self.timing.at(&h.cost).get()),
         }
+    }
+
+    /// T5RUPT's dearest run with the T5 task, less the task's code, in thirds: its `task`, with
+    /// the step a select can leave it ([`Self::t5rupt`] and `wcet::Timing::t5_step`).
+    pub(super) fn t5_run(&self, interface: &Interface) -> u64 {
+        3 * (self.t5rupt(interface).1 + self.timing.t5_step.get())
     }
 
     /// What a run of task `t` costs besides its own code, in mct: T3RUPT's and its due entry's. A
@@ -777,7 +799,7 @@ impl Check<'_> {
         };
         let t4 = 3 * self.timing.at(&interface.handler(Rupt::T4).cost).get();
         let stub = 3 * self.timing.at(&interface.handler(Rupt::Stub).cost).get();
-        let own = self.task_run(t, state.steps[t]) + 3 * self.t5rupt(interface).1;
+        let own = self.task_run(t, state.steps[t]) + self.t5_run(interface);
         let wait = blocking.max(t4).max(batch) + stub + own;
         solve(start, limit, |w| {
             Some(wait + self.downrupt_in(interface, w) + counters_in(interface, w) + (background * w).div_ceil(100))

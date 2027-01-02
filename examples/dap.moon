@@ -15,21 +15,24 @@
 // `moonshot report examples/dap.moon` shows it in the load, as a root of its own, beside the
 // interrupts: T5RUPT's share there is its own, with the task run apart. Its response is its
 // run with T5RUPT's after one wait at most, for an interrupts-off stretch or another handler's
-// run (T5RUPT is above every other interrupt, and handlers don't nest), within its 10 cs.
+// run (T5RUPT is above every other interrupt, and handlers don't nest), within its 10 cs. A
+// select that moves a T5 task in or out of a program leaves its row a step, which T5RUPT's next
+// run may take: the load check charges it once with the select, not in every run. This program
+// doesn't select, so its T5RUPT runs are the armed run alone.
 //
 //     Load (worst case, of the CPU):
-//       P00: 32.4% of its load_limit 100%
+//       P00: 29.2% of its load_limit 100%
 //         MAIN        job    1576 mct a start                                                                            0.0%
 //         DSKY        job    1296 mct a key each 100 cs (8 at 20 cs) or lights each 500 cs, 4492 a round each 96 cs      9.1%
 //         DAP         task   375 mct every 10 cs                                                                         4.4%
-//         interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                                         18.9%
-//         at interrupt level: 23.3%, busy period 2885 mct
+//         interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                                         15.7%
+//         at interrupt level: 20.1%, busy period 2615 mct
 //       responses: blocking 778 mct
-//         DAP   run         1935 mct  within every 10 cs
-//         MAIN  start      15262 mct
-//         MAIN  wake       15665 mct
-//       rupt lock: longest stretch 778 mct of 2464, longest interrupt 852 mct of 11861
-//       night watchman: longest run 5988 mct of 54527 (DSKY)
+//         DAP   run         1575 mct  within every 10 cs
+//         MAIN  start      14722 mct
+//         MAIN  wake       14966 mct
+//       rupt lock: longest stretch 778 mct of 2464, longest interrupt 582 mct of 11861
+//       night watchman: longest run 5714 mct of 54527 (DSKY)
 //
 // The examples test checks this report is still what the compiler says.
 
