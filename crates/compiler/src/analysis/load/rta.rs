@@ -38,7 +38,7 @@
 //! window and none of the wakes'. What inflates a job's bound most, in a small program, is then
 //! the DSKY job's items and rounds and, for a start, the walk and MAIN's run.
 
-use super::{Check, Interface, Rupt, Writer};
+use super::{Check, Interface, Rupt};
 use crate::analysis::wcet::{SELSTEP_WORD, STEPS, SegmentKind};
 use crate::hir::Timer;
 use crate::symbol::Symbol;
@@ -156,22 +156,22 @@ impl Check<'_> {
     /// task, and with what burst, which every step of a fixpoint below asks.
     fn bursts(&mut self) {
         let (nj, nt) = (self.lir.jobs.len(), self.lir.tasks.len());
-        let burst = |r: usize, makes: &dyn Fn(&super::Makes) -> bool, selects: bool| {
+        let burst = |r: usize, makes: &dyn Fn(&super::Makes) -> bool, select: &dyn Fn(&super::Makes) -> bool| {
             if r < nj {
-                self.request_burst(r, makes, selects)
+                self.request_burst(r, makes, select)
             } else {
-                let b = self.burst(&self.roots.task_reached(r - nj).bodies, |m| makes(m) || (selects && m.select));
+                let b = self.burst(&self.roots.task_reached(r - nj).bodies, |m| {
+                    makes(m) || (m.select && select(m))
+                });
                 (b.min(1), 0, 0)
             }
         };
         let requesters = (0..nj)
             .map(|j| {
-                let job = self.roots.jobs[j];
                 (0..nj + nt)
                     .filter_map(|r| {
-                        let writer = if r < nj { Writer::Job(r) } else { Writer::Task(r - nj) };
-                        let selects = self.selects(writer, j);
-                        let b = burst(r, &|m| m.starts.contains(&job) || m.any_start, selects);
+                        let job = self.roots.jobs[j];
+                        let b = burst(r, &|m| m.starts.contains(&job) || m.any_start, &self.select_starts(r, j));
                         (b != (0, 0, 0)).then_some((r, b))
                     })
                     .collect()
@@ -185,7 +185,7 @@ impl Check<'_> {
                     // A task arming itself in its run's save moves nothing while it's armed.
                     .filter(|&r| r != nj + t || every.is_none())
                     .filter_map(|r| {
-                        let b = burst(r, &|m| m.arms.contains(&task) || m.any_arm, false);
+                        let b = burst(r, &|m| m.arms.contains(&task) || m.any_arm, &|_| false);
                         (b != (0, 0, 0)).then_some((r, b))
                     })
                     .collect()
@@ -687,7 +687,7 @@ impl Check<'_> {
             .iter()
             .filter_map(|&x| {
                 let burst = if x < nj {
-                    self.request_burst(x, |_| false, true)
+                    self.request_burst(x, |_| false, |_| true)
                 } else {
                     (self.burst(&self.roots.task_reached(x - nj).bodies, |m| m.select).min(1), 0, 0)
                 };
@@ -700,6 +700,15 @@ impl Check<'_> {
             .into_iter()
             .filter(|&(x, _)| item.release != Release::Wake || !self.selects_before_start(x, j))
             .collect();
+        // A wake's own job's selects: those of one activation, where its releases are at least
+        // `release_gap` apart and each of its responses is within that, so an earlier activation's
+        // walk, in that one's response, is over before this one's release.
+        let gap = self.release_gap[j].map(|g| u64::from(g) * CS);
+        let own = self.own_selects[j].map(u64::from);
+        let (own_apart, own_selects) = match (item.release, gap, own, state.resp[j]) {
+            (Release::Wake, Some(p), Some(n), Some(r)) if r <= p => (true, n),
+            _ => (false, 0),
+        };
         solve(start, limit, |w| {
             let mut sum = lower + c;
             for &h in &higher {
@@ -713,6 +722,7 @@ impl Check<'_> {
                 } else {
                     u64::from(burst.0) * self.runs_in(x - nj, window, state)?
                 };
+                let n = if x == j && own_apart { n.min(own_selects) } else { n };
                 selects.push((x, burst, window, n));
             }
             sum += self.apart(&selects, state)? * walk;
@@ -759,19 +769,16 @@ impl Check<'_> {
         if self.job_burst(x, |m| m.select) != (0, 1, 0) {
             return false;
         }
-        let (job_x, job_j) = (self.roots.jobs[x], self.roots.jobs[j]);
-        let requests = |r: usize, of: usize, job| {
-            let writer = if r < nj { Writer::Job(r) } else { Writer::Task(r - nj) };
-            let selects = self.selects(writer, of);
-            let makes = |m: &super::Makes| m.starts.contains(&job) || m.any_start || (selects && m.select);
+        let job_j = self.roots.jobs[j];
+        let requests = |r: usize, of: usize| {
             if r < nj {
-                self.job_burst(r, makes) != (0, 0, 0)
+                self.job_burst(r, self.starts_job(r, of)) != (0, 0, 0)
             } else {
-                self.burst(&self.roots.task_reached(r - nj).bodies, makes) > 0
+                self.burst(&self.roots.task_reached(r - nj).bodies, self.starts_job(r, of)) > 0
             }
         };
         let starts_j = |m: &super::Makes| m.starts.contains(&job_j) || m.any_start;
-        (0..nj + self.lir.tasks.len()).all(|r| !requests(r, x, job_x) && (r == x || !requests(r, j, job_j)))
+        (0..nj + self.lir.tasks.len()).all(|r| !requests(r, x) && (r == x || !requests(r, j)))
             && self.job_burst(x, starts_j) == (0, 0, 0)
     }
 
@@ -837,7 +844,7 @@ impl Check<'_> {
         let nj = self.lir.jobs.len();
         let mut selects = Vec::new();
         for r in 0..nj {
-            let burst = self.request_burst(r, |_| false, true);
+            let burst = self.request_burst(r, |_| false, |_| true);
             if burst != (0, 0, 0) {
                 let window = w + state.resp[r]?;
                 selects.push((r, burst, window, self.committed_in(r, burst, window, state, &mut Vec::new())?));

@@ -2,7 +2,6 @@
 // jobs in no program, U1 to U5, run all through SEL's select of P2, and the switch bounds the walk
 // with P2's three rows, not the ten there are. The run checks the yield where CHANJOB walks
 // against that switch, as select_walk_yield.moon does, and that the select left U1 to U5 running.
-// expect-timing: E1008
 
 type Count = int in 0 .. 1000;
 
@@ -10,7 +9,7 @@ var runs: Count = 0;     // A's
 var ticks: Count = 0;    // U5's
 var over: bool = false;  // SEL's: U1 to U5 end at their next wake
 
-job SEL(priority: 10, period: 100cs) {
+job SEL(priority: 10) {
     state start () {
         $core::select(P2);
         goto check(seen: ticks);

@@ -365,15 +365,15 @@ fn a_wake_is_not_charged_the_select_that_comes_before_its_first_start() {
 
 #[test]
 fn a_job_restarted_by_every_select_still_wakes_once_a_least_sleep() {
-    // MAIN selects P1 and P2 in turn, each select starting J again, so J's starts in a window
-    // widened by MAIN's response are many. J has one wake entry and sleeps 60 cs at least, so
+    // MAIN selects P1 and P2 in turn, P1 stopping J and P2 starting it again, so J's starts in a
+    // window widened by MAIN's response are many. J has one wake entry and sleeps 60 cs at least, so
     // it wakes at most once a 59 cs in A's window however often it starts: A's bound is its own
     // run and a wake or two, within half its 20 cs.
     let c = compiled(
         "type Count = int in 0 .. 100;\n\
          task A(every: 20cs) { sub run () { } }\n\
          job J(priority: 1) { state start () { goto wait(for: 60cs) then goto start; } }\n\
-         program P1(number: 1) { J }\n\
+         program P1(number: 1) { A }\n\
          program P2(number: 2) { J, A }\n\
          state main () { goto to_two(n: 0); }\n\
          state to_two (n: Count) { $core::select(P2); goto wait(for: 73cs) then goto to_one(n: n); }\n\
@@ -388,4 +388,115 @@ fn a_job_restarted_by_every_select_still_wakes_once_a_least_sleep() {
     let a = load.responses.of.iter().find(|r| c.interner.get(r.name) == "A").unwrap();
     let super::rta::Bound::Met(v) = a.bound else { panic!("{a:?}") };
     assert!(v < 20 * 2560 / 2, "A's response {} mct", v / 3);
+}
+
+#[test]
+fn a_job_a_select_leaves_running_is_not_started_by_it() {
+    // G selects P2 from a state that goes on, and P2 lists G too: G goes on undisturbed
+    // (semantics 9.1), so the select starts nothing and G is the one start MAIN's select makes:
+    // not a cycle of starts of its own.
+    let c = compiled(
+        "state main () { $core::select(P1); done; }\n\
+         program P1 (number: 1) { G }\n\
+         program P2 (number: 2) { G }\n\
+         job G (priority: 10) {\n\
+             state start () { goto pass(n: 0); }\n\
+             state pass (n: int) {\n\
+                 $core::select(P2);\n\
+                 goto wait(for: 100cs) then goto pass(n: wrap(n + 1));\n\
+             }\n\
+         }\n",
+    );
+    assert!(findings(&c).is_empty(), "{:?}", findings(&c));
+}
+
+#[test]
+fn a_select_that_ends_its_job_starts_it_again_if_listed() {
+    // G's select is in the state that ends it: the select stops G and P2, which lists it, starts
+    // it again, so G is in a cycle of starts of its own.
+    let c = compiled(
+        "state main () { $core::select(P1); done; }\n\
+         program P1 (number: 1) { G }\n\
+         program P2 (number: 2) { G }\n\
+         job G (priority: 10) {\n\
+             state start () { goto wait(for: 100cs) then goto again(); }\n\
+             state again () { $core::select(P2); done; }\n\
+         }\n",
+    );
+    assert!(!findings(&c).is_empty(), "G restarts itself");
+}
+
+#[test]
+fn a_test_s_teardown_stop_leaves_a_job_persistent() {
+    // CHECK stops W as it ends the test: W still runs from its one start to the end, so
+    // MAIN's later select of P2, which lists it, starts it no more.
+    let c = compiled(
+        "state main () { $core::select(P1); $core::start(CHECK); goto later(); }\n\
+         state later () { goto wait(for: 500cs) then goto to_two(); }\n\
+         state to_two () { $core::select(P2); done; }\n\
+         program P1 (number: 1) { W }\n\
+         program P2 (number: 2) { W }\n\
+         job W (priority: 10) { state start () { goto wait(for: 10cs) then goto start; } }\n\
+         job CHECK (priority: 5) {\n\
+             state start () { goto wait(for: 1000cs) then goto finish(); }\n\
+             state finish () { $core::stop(W); goto $tests::pass; }\n\
+         }\n",
+    );
+    assert!(findings(&c).is_empty(), "{:?}", findings(&c));
+}
+
+#[test]
+fn a_wake_is_charged_only_the_selects_of_one_activation_of_its_own() {
+    // G selects P2 in one activation and P3 in a later one, each ending in a sleep or `done`: a
+    // wake of G runs at most one of them, and the earlier one's walk is over before the wake,
+    // its releases a period apart and each response within it. So G's wake costs what it does
+    // with the second select alone, not a walk more; but where the first goes on to the second
+    // without a sleep, one activation runs both, and the wake takes both walks.
+    let source = |gate: &str| {
+        format!(
+            "state main () {{ $core::select(P1); done; }}\n\
+             program P1 (number: 1) {{ G }}\n\
+             program P2 (number: 2) {{ G }}\n\
+             program P3 (number: 3) {{ H }}\n\
+             job H (priority: 5) {{ state start () {{ done; }} }}\n\
+             job G (priority: 30, period: 400cs) {{\n\
+                 state start () {{ let now = $clock::now(); goto wait_until(time: now + 400cs) then goto steer(due: now + 400cs, n: 0); }}\n\
+                 state steer (due: time, n: int) {{\n\
+                     if n > 3 {{ goto gate(due: due); }}\n\
+                     goto wait_until(time: due + 400cs) then goto steer(due: due + 400cs, n: wrap(n + 1));\n\
+                 }}\n\
+                 state gate (due: time) {{ {gate} }}\n\
+                 state approach (due: time, n: int) {{\n\
+                     if n > 3 {{ goto last(); }}\n\
+                     goto wait_until(time: due + 400cs) then goto approach(due: due + 400cs, n: wrap(n + 1));\n\
+                 }}\n\
+                 state last () {{ $core::select(P3); done; }}\n\
+             }}\n"
+        )
+    };
+    let wake = |c: &Compilation| {
+        let load = c.load().unwrap();
+        let r = load
+            .responses
+            .of
+            .iter()
+            .find(|r| c.interner.get(r.name) == "G" && r.release == super::rta::Release::Wake)
+            .unwrap();
+        let super::rta::Bound::Met(v) = r.bound else { panic!("{r:?}") };
+        v
+    };
+    let on = "goto wait_until(time: due + 400cs) then goto approach(due: due + 400cs, n: 0);";
+    let both = compiled(&source(&format!("$core::select(P2); {on}")));
+    assert!(findings(&both).is_empty(), "{:?}", findings(&both));
+    let walk = 3 * both.timing().unwrap().walk.get();
+    let one = wake(&compiled(&source(on)));
+    let same = wake(&compiled(&source("$core::select(P2); goto approach(due: due, n: 4);")));
+    let both = wake(&both);
+    assert!(both < one + walk / 2, "both {both}, one {one}, walk {walk}");
+    assert!(same >= one + walk, "same {same}, one {one}, walk {walk}");
+    // A sleep the compiler times at 2 cs lets the next wake come before the walk is over.
+    let soon = wake(&compiled(&source(
+        "$core::select(P2); goto wait(for: 2cs) then goto approach(due: due, n: 0);",
+    )));
+    assert!(soon >= one + walk, "soon {soon}, one {one}, walk {walk}");
 }

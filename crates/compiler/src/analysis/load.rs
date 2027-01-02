@@ -33,7 +33,7 @@ use crate::{
         roots::{Context, Roots, Writer},
         wcet::{STEPS, SegmentKind, Start, Timing},
     },
-    hir::{Hir, JobId, Request, TaskId},
+    hir::{Hir, JobId, ProgramId, Request, TaskId},
     interface::{Behaviour, Interface, Items, Rupt},
     lir::Lir,
     mir::{AsmOperand, BodyId, BodyKind, Const, Mir, Operand, Stmt, Terminator},
@@ -118,12 +118,27 @@ struct Makes {
     any_start: bool,
     any_arm: bool,
     select: bool,
+    /// The programs its selects name, where the target is a constant; `any_select` where one isn't.
+    selected: BTreeSet<ProgramId>,
+    any_select: bool,
+    /// The jobs its stops name; `any_stop` where a target isn't a constant.
+    stops: BTreeSet<JobId>,
+    any_stop: bool,
+    /// The body's own code can end its job (`done`) in the save that commits what it makes: a
+    /// select there stops the job and may start it again, where one in a state that goes on to
+    /// another leaves it running, so undisturbed (semantics 9.1).
+    ends: bool,
+    /// The body's own code ends the test (`goto $tests::pass` or `$tests::fail`): what it stops
+    /// then is the test's teardown, not the flight's.
+    test_end: bool,
     /// A call of the entry that hands the DSKY job its items (`items:`).
     items: Option<agc::runtime::Symbol>,
     /// A call that brings the DSKY job a round (`dsky_round`).
     dsky_round: bool,
     /// A call that shows a noun in the DSKY job (`dsky_show`).
     dsky_show: bool,
+    /// A call that sleeps: the activation ends there, and the job goes on in its next.
+    sleeps: bool,
 }
 
 /// The DSKY job's costs, in mct, its switches and their dispatch apart: an item's, its pass and the pass that may
@@ -167,6 +182,12 @@ struct Check<'a> {
     /// `change_program` and where that goes, short of the states that take items. Pinball gives
     /// that answer at most once each `select` of its `items`, so what they commit comes that often.
     gated: Vec<BTreeSet<BodyId>>,
+    /// Each job's most selects in one activation ([`Check::activation_selects`]).
+    own_selects: Vec<Option<u32>>,
+    /// Each job's least time between two of its releases, in cs, that the check can count on:
+    /// where a sleep on a cycle is one it can't time, the `period:` that declares it (the least
+    /// time between two releases) or a timed sleep's `spacing`, whichever is less; else `spacing`.
+    release_gap: Vec<Option<u32>>,
     /// Each job's starts a cs, worked out once: `Err(())` while it's being worked out.
     starts: BTreeMap<usize, Result<Rate, ()>>,
     tasks: BTreeMap<usize, Result<Rate, ()>>,
@@ -203,6 +224,8 @@ pub fn check(hir: &Hir, mir: &Mir, facts: &Facts, roots: &Roots, lir: &Lir, timi
         untimed: Vec::new(),
         dsky: Vec::new(),
         gated: Vec::new(),
+        own_selects: Vec::new(),
+        release_gap: Vec::new(),
         sites: Vec::new(),
         spacing: Vec::new(),
         cyclic: Vec::new(),
@@ -282,13 +305,24 @@ fn makes(mir: &Mir, facts: &Facts) -> BTreeMap<BodyId, Makes> {
             if !facts.live(id, block) {
                 continue;
             }
+            m.ends |= matches!(b.term, Terminator::Done { .. });
             for stmt in &b.stmts {
                 match stmt {
+                    Stmt::TestEnd { .. } => m.test_end = true,
                     Stmt::Call { callee, .. } => calls.push(*callee),
                     Stmt::Request { request, target, .. } => match (request, target) {
                         (Request::Start, Operand::Const(Const::Job(job))) => _ = m.starts.insert(*job),
                         (Request::Start, _) => m.any_start = true,
-                        (Request::Select, _) => m.select = true,
+                        (Request::Stop, Operand::Const(Const::Job(job))) => _ = m.stops.insert(*job),
+                        (Request::Stop, _) => m.any_stop = true,
+                        (Request::Select, Operand::Const(Const::Program(p))) => {
+                            m.select = true;
+                            m.selected.insert(*p);
+                        }
+                        (Request::Select, _) => {
+                            m.select = true;
+                            m.any_select = true;
+                        }
                         _ => {}
                     },
                     Stmt::Arm { task, .. } => match task {
@@ -305,6 +339,7 @@ fn makes(mir: &Mir, facts: &Facts) -> BTreeMap<BodyId, Makes> {
                         }
                         m.dsky_round |= call.is_some_and(|c| c.dsky_round);
                         m.dsky_show |= call.is_some_and(|c| c.dsky_show);
+                        m.sleeps |= call.is_some_and(|c| matches!(c.behaviour, Behaviour::Sleeps(_)));
                     }
                     _ => {}
                 }
@@ -315,7 +350,11 @@ fn makes(mir: &Mir, facts: &Facts) -> BTreeMap<BodyId, Makes> {
     let ids: Vec<BodyId> = own.keys().copied().collect();
     let mut all = BTreeMap::new();
     for id in ids {
-        let mut m = Makes::default();
+        let mut m = Makes {
+            ends: own[&id].0.ends,
+            test_end: own[&id].0.test_end,
+            ..Makes::default()
+        };
         let mut stack = vec![id];
         let mut seen = BTreeSet::new();
         while let Some(b) = stack.pop() {
@@ -328,9 +367,14 @@ fn makes(mir: &Mir, facts: &Facts) -> BTreeMap<BodyId, Makes> {
             m.any_start |= made.any_start;
             m.any_arm |= made.any_arm;
             m.select |= made.select;
+            m.selected.extend(&made.selected);
+            m.any_select |= made.any_select;
+            m.stops.extend(&made.stops);
+            m.any_stop |= made.any_stop;
             m.items = m.items.or(made.items);
             m.dsky_round |= made.dsky_round;
             m.dsky_show |= made.dsky_show;
+            m.sleeps |= made.sleeps;
             stack.extend(calls);
         }
         all.insert(id, m);
@@ -534,6 +578,14 @@ impl Check<'_> {
             self.untimed.push(untimed);
             self.sites.push(sites);
             self.spacing.push(if timeless { None } else { least.map(|l| l - 1) });
+            let timed = least.map(|l| l - 1);
+            let period = self.hir.jobs[self.roots.jobs[j]].period().filter(|_| untimed);
+            self.release_gap.push(match (period, timed) {
+                (Some(p), Some(t)) => Some(p.min(t)),
+                (Some(p), None) => Some(p),
+                (None, _) if timeless => None,
+                (None, t) => t,
+            });
             self.cyclic
                 .push(reached.iter().copied().filter(|&b| graph.on_cycle(b)).collect());
             let dsky = self.dsky_costs(j, &graph, reached);
@@ -544,6 +596,8 @@ impl Check<'_> {
             };
             self.dsky.push(dsky);
             self.gated.push(gated);
+            let own = self.activation_selects(&graph, reached);
+            self.own_selects.push(own);
         }
     }
 
@@ -674,6 +728,47 @@ impl Check<'_> {
         gated.difference(&others).copied().collect()
     }
 
+    /// The most states that select on one activation's way through a job's states: from any
+    /// state along `goto`s to the first that sleeps, which ends it. `None` where the way can go
+    /// round without a sleep, or passes a state that exits to an arm without sleeping, whose way
+    /// on the graph doesn't follow.
+    fn activation_selects(&self, graph: &Graph, reached: &[BodyId]) -> Option<u32> {
+        let made = |b: BodyId| self.makes.get(&b);
+        let sel = |b: BodyId| {
+            u32::from(matches!(self.mir.bodies[b].kind, BodyKind::State | BodyKind::Run) && made(b).is_some_and(|m| m.select))
+        };
+        let sleeps = |b: BodyId| made(b).is_some_and(|m| m.sleeps);
+        // The most from `b` on, `b` the way's first or, past it, ending the way if it sleeps.
+        fn most(
+            b: BodyId,
+            first: bool,
+            graph: &Graph,
+            (sel, sleeps): (&dyn Fn(BodyId) -> u32, &dyn Fn(BodyId) -> bool),
+            on: &mut Vec<BodyId>,
+        ) -> Option<u32> {
+            if !first && sleeps(b) {
+                return Some(sel(b));
+            }
+            if on.contains(&b) {
+                return None;
+            }
+            on.push(b);
+            let mut best = 0;
+            for &s in graph.gotos.get(&b).into_iter().flatten() {
+                if !sleeps(s) && graph.arms.get(&(b, s)).is_some_and(|a| !a.is_empty()) {
+                    return None;
+                }
+                best = best.max(most(s, false, graph, (sel, sleeps), on)?);
+            }
+            on.pop();
+            Some(sel(b) + best)
+        }
+        reached
+            .iter()
+            .map(|&b| most(b, true, graph, (&sel, &sleeps), &mut Vec::new()))
+            .try_fold(0, |m, n| n.map(|n| m.max(n)))
+    }
+
     /// The program sets a job is in: `P00`'s (the roots in no program) and each named program's.
     fn sets(&self) -> Vec<Vec<usize>> {
         let unlisted: Vec<usize> = (0..self.lir.jobs.len()).filter(|j| !self.listed.contains(j)).collect();
@@ -721,14 +816,14 @@ impl Check<'_> {
         (self.burst(&on, &makes), self.burst(&off, &makes), 0)
     }
 
-    /// [`Self::job_burst`] of job `j`'s states that make what `makes` says or, with `selects`, a
-    /// select. A job some program lists, whose selects name none that lists it, stops itself with
+    /// [`Self::job_burst`] of job `j`'s states that make what `makes` says or a select `select`
+    /// takes. A job some program lists, whose selects name none that lists it, stops itself with
     /// each select it commits (the select stops the roots the program it selects doesn't list), so
     /// a state that only selects commits at most once a start, even on a cycle of its states.
-    fn request_burst(&self, j: usize, makes: impl Fn(&Makes) -> bool, selects: bool) -> Burst {
-        let all = self.job_burst(j, |m| makes(m) || (selects && m.select));
+    fn request_burst(&self, j: usize, makes: impl Fn(&Makes) -> bool, select: impl Fn(&Makes) -> bool) -> Burst {
+        let all = self.job_burst(j, |m| makes(m) || (m.select && select(m)));
         let stops_itself = self.listed.contains(&j) && !self.selects(Writer::Job(j), j);
-        if !selects || !stops_itself || self.dsky[j].is_some() {
+        if !stops_itself || self.dsky[j].is_some() {
             return all;
         }
         let on = self.job_burst(j, &makes).0;
@@ -768,11 +863,51 @@ impl Check<'_> {
 
     /// Whether a select `writer` makes may start job `j`: a program it names lists `j`.
     fn selects(&self, writer: Writer, j: usize) -> bool {
+        self.roots.names(writer).iter().any(|&p| self.lists(p, j))
+    }
+
+    fn lists(&self, p: ProgramId, j: usize) -> bool {
         self.roots
-            .names(writer)
-            .iter()
-            .filter_map(|&p| self.roots.program_index(p))
-            .any(|p| self.lir.programs[p].jobs.iter().any(|r| usize::from(r.number()) - 1 == j))
+            .program_index(p)
+            .is_some_and(|p| self.lir.programs[p].jobs.iter().any(|r| usize::from(r.number()) - 1 == j))
+    }
+
+    /// Whether job `j`, once started, runs until a failure or a restart: none of its states is
+    /// `done`, nothing stops it but a test's teardown (a state that ends the test), and every
+    /// select names a program that lists it. A select then starts it only the first time, which
+    /// counts as the one start of a job nothing requests.
+    fn persistent(&self, j: usize) -> bool {
+        let job = self.roots.jobs[j];
+        let keeps = |m: &Makes| {
+            (m.test_end || (!m.any_stop && !m.stops.contains(&job)))
+                && !m.any_select
+                && m.selected.iter().all(|&p| self.lists(p, j))
+        };
+        let jobs = (0..self.lir.jobs.len()).map(|r| &self.roots.reached(Context::Job(r)).bodies);
+        let tasks = (0..self.lir.tasks.len()).map(|t| &self.roots.task_reached(t).bodies);
+        self.job_burst(j, |m| m.ends) == (0, 0, 0) && jobs.chain(tasks).flatten().all(|b| self.makes.get(b).is_none_or(keeps))
+    }
+
+    /// Whether what a body of root `r` (a job, or task `r - jobs`) makes may start job `j`: a
+    /// start of it, or a select [`Self::select_starts`] takes.
+    fn starts_job(&self, r: usize, j: usize) -> impl Fn(&Makes) -> bool + '_ {
+        let job = self.roots.jobs[j];
+        let select = self.select_starts(r, j);
+        move |m: &Makes| m.starts.contains(&job) || m.any_start || (m.select && select(m))
+    }
+
+    /// Whether a select a body of root `r` makes may start job `j`: it selects a program that
+    /// lists `j` (or one whose target isn't a constant, of any program the root names), unless `j`
+    /// is [`Self::persistent`]; a select by `j` itself only if the save that commits it ends `j`: a
+    /// running job goes on undisturbed (semantics 9.1).
+    fn select_starts(&self, r: usize, j: usize) -> impl Fn(&Makes) -> bool + '_ {
+        let nj = self.lir.jobs.len();
+        let persistent = self.persistent(j);
+        let names = self.selects(if r < nj { Writer::Job(r) } else { Writer::Task(r - nj) }, j);
+        move |m: &Makes| {
+            let lists = (m.any_select && names) || m.selected.iter().any(|&p| self.lists(p, j));
+            lists && !persistent && (r != j || m.ends)
+        }
     }
 
     /// Job `j`'s starts a cs: each requester's releases times its burst, summed.
@@ -784,20 +919,18 @@ impl Check<'_> {
         }
         self.starts.insert(j, Err(()));
         let job = self.roots.jobs[j];
-        // A select starts the jobs listed by the programs its root names.
         let makes = |m: &Makes| m.starts.contains(&job) || m.any_start;
+        let nj = self.lir.jobs.len();
         let mut rate = Some(0.0);
-        for r in 0..self.lir.jobs.len() {
-            let selects = self.selects(Writer::Job(r), j);
-            let burst = self.request_burst(r, makes, selects);
+        for r in 0..nj {
+            let burst = self.request_burst(r, makes, self.select_starts(r, j));
             if burst != (0, 0, 0) {
                 rate = rate.zip(self.committed(r, burst)).map(|(a, b)| a + b);
             }
         }
         for t in 0..self.lir.tasks.len() {
-            let selects = self.selects(Writer::Task(t), j);
             let burst = self
-                .burst(&self.roots.task_reached(t).bodies, |m| makes(m) || (selects && m.select))
+                .burst(&self.roots.task_reached(t).bodies, self.starts_job(nj + t, j))
                 .min(1);
             if burst > 0 {
                 rate = rate.zip(self.task_rate(t)).map(|(a, b)| a + b);
@@ -858,7 +991,7 @@ impl Check<'_> {
         let items = self.dsky[j]?.items;
         let mut rate = Some(1.0 / f64::from(items.refill) + 1.0 / f64::from(items.lights));
         for r in 0..self.lir.jobs.len() {
-            let burst = self.request_burst(r, |_| false, true);
+            let burst = self.request_burst(r, |_| false, |_| true);
             if burst != (0, 0, 0) {
                 rate = rate.zip(self.committed(r, burst)).map(|(a, b)| a + b);
             }
@@ -1032,7 +1165,7 @@ impl Check<'_> {
         let t3 = interface.handler(Rupt::T3);
         let woken = thirds(self.timing.at(&t3.cost).get() + self.timing.at(&interface.per_due().wake).get());
         // A select off every cycle of its states walks at most once a start.
-        let (on, off, _) = self.request_burst(j, |_| false, true);
+        let (on, off, _) = self.request_burst(j, |_| false, |_| true);
         let walks = thirds(self.timing.walk.get()) * (f64::from(on) * (starts + wakes) + f64::from(off) * starts);
         let work = (thirds(own_start) + switches) * starts + (thirds(own_wake) + switches) * wakes + walks;
         let interrupt = woken * wakes / CS;

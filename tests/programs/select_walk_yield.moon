@@ -2,7 +2,6 @@
 // P1 doesn't, so CHANJOB steps their rows, arming each at now, at the yield as SEL enters its next
 // state, before it dispatches SEL again (load.md 5.5). The run checks that yield against the
 // static switch, which bounds every step of the walk.
-// expect-timing: E1008
 
 type Count = int in 0 .. 1000;
 
@@ -12,7 +11,7 @@ var c_runs: Count = 0;    // C's
 var d_runs: Count = 0;    // D's
 var e_runs: Count = 0;    // E's
 
-job SEL(priority: 10, period: 100cs) {
+job SEL(priority: 10) {
     state start () {
         $core::select(P2);
         goto check;
