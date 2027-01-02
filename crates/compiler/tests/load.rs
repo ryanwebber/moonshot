@@ -381,3 +381,65 @@ fn a_crew_answer_wakes_a_job_at_most_once_a_key_gap() {
         assert!(line.contains(" mct a wake, every 20 cs "), "{line}");
     }
 }
+
+/// HI sleeps once a pass, in `sleep`, through `next` and `pass`; LO is below it.
+fn looping_program(sleep: &str, period: &str) -> String {
+    format!(
+        indoc! {"
+        state main () {{ $core::start(HI); $core::start(LO); done; }}
+        job HI (priority: 20{}) {{
+            state start () {{ goto next(due: $clock::now() + 200cs); }}
+        }}
+        state next (due: time) {{
+            goto {} then goto pass(due: due);
+        }}
+        state pass (due: time) {{
+            for i in 1..300 {{ $tests::set_raw(slot: 0, value: i); }}
+            goto next(due: due + 200cs);
+        }}
+        job LO (priority: 2) {{
+            state start () {{
+                for i in 1..300 {{ $tests::set_raw(slot: 1, value: i); }}
+                done;
+            }}
+        }}
+    "},
+        period, sleep
+    )
+}
+
+/// The mct a report line gives after `word`.
+fn mct_after(line: &str, word: &str) -> u64 {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let at = words.iter().position(|w| *w == word).expect(word);
+    words[at + 1].parse().expect("mct")
+}
+
+#[test]
+fn a_sleep_on_a_cycle_is_counted_once() {
+    // HI's one sleep, on its cycle, wakes it once a start and once each 200 cs: a `wait_until`
+    // counts no more than that, once where `next` goes into it and not again for its own code.
+    // It may wake once more than a `wait` for 200 cs, whose wakes are 200 cs apart from the start.
+    let until = compiled(&looping_program("wait_until(time: due)", ", period: 200cs"));
+    let wait = compiled(&looping_program("wait(for: 200cs)", ""));
+    assert_eq!(findings(&until), Vec::<String>::new());
+    assert_eq!(findings(&wait), Vec::<String>::new());
+    let lo = |c: &Compilation| {
+        let line = responses(c)
+            .into_iter()
+            .find(|l| l.starts_with("LO start "))
+            .expect("LO's start");
+        mct_after(&line, "start")
+    };
+    let hi_wake = {
+        let line = load_lines(&until, "HI").pop().expect("HI's load");
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let at = words.iter().position(|w| *w == "wake,").expect("a wake");
+        words[at - 3].parse::<u64>().expect("mct")
+    };
+    let (until, wait) = (lo(&until), lo(&wait));
+    assert!(
+        wait <= until && until - wait < 2 * hi_wake,
+        "LO within {until} mct, with a wait {wait}, HI's wake {hi_wake}"
+    );
+}

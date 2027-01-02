@@ -528,26 +528,33 @@ impl Check<'_> {
                     }
                     on_cycle(u32::try_from(values.interval.lo()).ok().filter(|&lo| lo >= 1));
                 }
-                // A goto into a sleep: its caller sleeps there, once each time it passes it.
+                // A goto into a sleep: its caller sleeps there, once each time it passes it, which
+                // a cycle's gap counts and `sites` counts off them.
                 for &state in &graph.gotos[&body] {
                     if let Some(declared) = sleeper(state) {
-                        sites += 1;
+                        let cycle = graph.goto_on_cycle(body, state);
+                        if !cycle {
+                            sites += 1;
+                        }
                         if !waits.contains(&state) {
                             timeless = true;
-                            if graph.goto_on_cycle(body, state) {
+                            if cycle {
                                 on_cycle(declared);
                             }
                         }
                     }
                 }
-                // A state that sleeps in its own code, which `goto`s into it don't cover.
+                // A state that sleeps in its own code and that no `goto` enters (a job's start),
+                // which the gotos above don't count.
                 if let Some(declared) = sleeper(body)
                     && !waits.contains(&body)
+                    && !reached.iter().any(|b| graph.gotos[b].contains(&body))
                 {
-                    sites += 1;
                     timeless = true;
                     if graph.on_cycle(body) {
                         on_cycle(declared);
+                    } else {
+                        sites += 1;
                     }
                 }
             }

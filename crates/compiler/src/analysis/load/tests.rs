@@ -308,8 +308,8 @@ fn a_select_starts_only_the_jobs_its_programs_list() {
 
 #[test]
 fn a_select_off_every_cycle_walks_once_a_start() {
-    // WORKER's loop wakes every 10 cs; the select that ends it is off the loop, so its walk
-    // comes once a start, not once a wake.
+    // WORKER's loop wakes every 10 cs, its one sleep, which the gap counts; the select that ends
+    // it is off the loop, so its walk comes once a start, not once a wake.
     let c = compiled(
         "state main () { goto $program::select(next: P10); }\n\
          program P10 (number: 10) { KICK, WORKER }\n\
@@ -327,7 +327,7 @@ fn a_select_off_every_cycle_walks_once_a_start() {
     assert!(findings(&c).is_empty(), "{:?}", findings(&c));
     let walk = c.timing().unwrap().walk.get() as f64 * 3.0 / 2560.0;
     let starts = 1.0 / 100.0;
-    let expected = by_hand(&c, "WORKER", starts, 1.0, Some(10.0)) + walk * starts;
+    let expected = by_hand(&c, "WORKER", starts, 0.0, Some(10.0)) + walk * starts;
     assert!(
         (share(&c, "WORKER") - expected).abs() < 1e-9,
         "{} {expected}",

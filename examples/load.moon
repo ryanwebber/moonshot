@@ -40,14 +40,14 @@
 //         SAMPLE      task   691 mct every 20 cs                                                                         4.1%
 //         interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                                         14.0%
 //         background         declared                                                                                   10.0%
-//         at interrupt level: 18.6%, busy period 4573 mct
+//         at interrupt level: 18.6%, busy period 4091 mct
 //       responses: blocking 1038 mct
-//         SAMPLE  run         4314 mct  within every 20 cs  TASKNEXT k=1
-//         MAIN    start      30179 mct
-//         STEER   start      30439 mct  within deadline 50 cs
-//         STEER   wake       29934 mct  within deadline 50 cs
+//         SAMPLE  run         3778 mct  within every 20 cs  TASKNEXT k=1
+//         MAIN    start      29644 mct
+//         STEER   start      29908 mct  within deadline 50 cs
+//         STEER   wake       29398 mct  within deadline 50 cs
 //       rupt lock: longest stretch 953 mct of 2464, longest interrupt 1238 mct of 11861
-//       night watchman: longest run 8307 mct of 54527 (DSKY)
+//       night watchman: longest run 7776 mct of 54527 (DSKY)
 //
 // STEER passes on its third wake, once `SAMPLE` has run at least twice.
 // expect: TESTW0 = 3
