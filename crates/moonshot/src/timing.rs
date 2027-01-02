@@ -93,13 +93,60 @@ struct Inhibited {
 struct Checker<'a> {
     c: &'a Compilation,
     timing: &'a Timing,
-    /// The segments that start at each mark: the worst one bounds the measure.
-    starts: HashMap<MarkId, SegmentId>,
-    /// Each stretch's `INHINT` mark, with the stretch's bound.
-    inhibits: HashMap<MarkId, Option<u64>>,
-    open: HashMap<Context, Open>,
+    /// What each mark is, by its index: worked out once, as a run arrives at marks by the
+    /// hundred thousand.
+    marks: Vec<MarkFacts>,
+    open: SmallMap<Context, Open>,
     stretch: Option<Inhibited>,
     measured: Measured,
+}
+
+struct MarkFacts {
+    /// The worst segment that starts at the mark: it bounds the measure.
+    start: Option<SegmentId>,
+    /// A stretch's `INHINT` mark: the stretch's bound.
+    inhibit: Option<Option<u64>>,
+    /// The runtime calls the mark makes, with their entries.
+    calls: Result<Vec<(Symbol, &'static Call)>, String>,
+    /// If the mark is a yield's call, the yield.
+    yielded: Option<Symbol>,
+}
+
+/// A map with a handful of keys (a run's contexts), searched in order.
+struct SmallMap<K, V>(Vec<(K, V)>);
+
+impl<K: PartialEq + Copy, V> SmallMap<K, V> {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn get(&self, key: &K) -> Option<&V> {
+        self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        self.0.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        match self.get_mut(&key) {
+            Some(v) => *v = value,
+            None => self.0.push((key, value)),
+        }
+    }
+
+    fn remove(&mut self, key: &K) -> Option<V> {
+        let i = self.0.iter().position(|(k, _)| k == key)?;
+        Some(self.0.swap_remove(i).1)
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn keys(&self) -> impl Iterator<Item = K> + '_ {
+        self.0.iter().map(|(k, _)| *k)
+    }
 }
 
 /// A run's context: a job, by its `CURJOB`, or an interrupt, by its number.
@@ -136,39 +183,58 @@ pub fn check(c: &Compilation, observation: &Observation) -> Result<Measured, Str
     let Some(timing) = c.timing() else {
         return Ok(Measured::default());
     };
-    let mut starts: HashMap<MarkId, SegmentId> = HashMap::new();
+    let mut marks: Vec<MarkFacts> = timing
+        .marks
+        .iter_enumerated()
+        .map(|(id, m)| MarkFacts {
+            start: None,
+            inhibit: None,
+            calls: m
+                .kinds
+                .iter()
+                .filter_map(|kind| match kind {
+                    MarkKind::Call(s) => Some(
+                        interface()
+                            .call(*s)
+                            .map(|call| (*s, call))
+                            .ok_or_else(|| format!("{} calls {s}, which the interface hasn't", c.mark_name(id))),
+                    ),
+                    _ => None,
+                })
+                .collect(),
+            yielded: yielded(timing, id),
+        })
+        .collect();
     let mark_at: HashMap<_, _> = timing.marks.iter_enumerated().map(|(id, m)| (m.at, id)).collect();
     for (id, s) in timing.segments.iter_enumerated() {
         if s.kind == SegmentKind::Sub {
             continue;
         }
         let Some(&mark) = mark_at.get(&s.start) else { continue };
-        match starts.get(&mark) {
-            Some(&other) if from_start(&timing.segments[other]) >= from_start(s) => {}
-            _ => {
-                starts.insert(mark, id);
-            }
+        let start = &mut marks[mark.index()].start;
+        match *start {
+            Some(other) if from_start(&timing.segments[other]) >= from_start(s) => {}
+            _ => *start = Some(id),
         }
     }
-    let inhibits = timing
-        .stretches
-        .iter()
-        .filter_map(|s| Some((*mark_at.get(&s.start)?, s.wcet.map(|w| w.get()))))
-        .collect();
+    for s in &timing.stretches {
+        if let Some(&mark) = mark_at.get(&s.start) {
+            marks[mark.index()].inhibit = Some(s.wcet.map(|w| w.get()));
+        }
+    }
     let mut checker = Checker {
         c,
         timing,
-        starts,
-        inhibits,
-        open: HashMap::new(),
+        marks,
+        open: SmallMap::new(),
         stretch: None,
         measured: Measured::default(),
     };
     let first_restart = observation.restarts.first().map_or(u64::MAX, |r| r.cycle);
     let mut restarts = observation.restarts.iter().map(|r| r.cycle).peekable();
     let mut job: Option<&Mark> = None;
-    let mut interrupt: HashMap<u8, &Mark> = HashMap::new();
-    let mut last: HashMap<Context, MarkId> = HashMap::new();
+    let mut interrupt: SmallMap<u8, &Mark> = SmallMap::new();
+    let mut last: SmallMap<Context, MarkId> = SmallMap::new();
     let mut before: BTreeSet<SegmentId> = BTreeSet::new();
     let mut after: BTreeSet<SegmentId> = BTreeSet::new();
     let mut restarting = false;
@@ -193,7 +259,7 @@ pub fn check(c: &Compilation, observation: &Observation) -> Result<Measured, Str
             restart_isr = mark.isr;
         }
         let id = checker.id(mark)?;
-        if let Some(&segment) = checker.starts.get(&id) {
+        if let Some(segment) = checker.marks[id.index()].start {
             if mark.cycle < first_restart { &mut before } else { &mut after }.insert(segment);
         }
         if restarting {
@@ -242,10 +308,10 @@ pub fn check(c: &Compilation, observation: &Observation) -> Result<Measured, Str
 impl Checker<'_> {
     /// The run ends or restarts: a measure whose last mark (in `last`) went out of its code ended
     /// there; any other is cut short.
-    fn end_all(&mut self, last: &HashMap<Context, MarkId>) -> Result<(), String> {
-        let open: Vec<Context> = self.open.keys().copied().collect();
+    fn end_all(&mut self, last: &SmallMap<Context, MarkId>) -> Result<(), String> {
+        let open: Vec<Context> = self.open.keys().collect();
         for context in open {
-            if self.goes_out(last[&context])? {
+            if self.goes_out(*last.get(&context).expect("an open measure's context has a last mark"))? {
                 self.close(context)?;
             } else {
                 self.cut_short(context)?;
@@ -268,17 +334,8 @@ impl Checker<'_> {
     }
 
     /// The runtime calls mark `id` makes, with their entries.
-    fn calls(&self, id: MarkId) -> Result<Vec<(Symbol, &'static Call)>, String> {
-        let mut calls = Vec::new();
-        for kind in self.kinds(id) {
-            if let MarkKind::Call(s) = kind {
-                let call = interface()
-                    .call(*s)
-                    .ok_or_else(|| format!("{} calls {s}, which the interface hasn't", self.c.mark_name(id)))?;
-                calls.push((*s, call));
-            }
-        }
-        Ok(calls)
+    fn calls(&self, id: MarkId) -> Result<&[(Symbol, &'static Call)], String> {
+        self.marks[id.index()].calls.as_deref().map_err(Clone::clone)
     }
 
     /// Whether mark `a` is a runtime call that may not come back to the code after it. A yield
@@ -296,7 +353,7 @@ impl Checker<'_> {
         let name = |id| self.c.mark_name(id);
         // A yield's call to another job's mark, or back to its own return: a switch, the released
         // job's, not the segment's.
-        if let Some(s) = yielded(self.timing, a)
+        if let Some(s) = self.marks[a.index()].yielded
             && (from != to || self.kinds(b).contains(&MarkKind::Return(s)))
         {
             let bound = self.timing.switch.get();
@@ -438,7 +495,7 @@ impl Checker<'_> {
         }
         if self.stretch.is_none()
             && mark.rupt.is_none()
-            && let Some(&bound) = self.inhibits.get(&id)
+            && let Some(bound) = self.marks[id.index()].inhibit
         {
             self.stretch = Some(Inhibited {
                 start: *mark,
@@ -467,7 +524,7 @@ impl Checker<'_> {
     /// Arriving at mark `id` in `context`: a segment's start ends the measure before it and opens
     /// its own.
     fn arrive(&mut self, context: Context, id: MarkId) -> Result<(), String> {
-        let Some(&segment) = self.starts.get(&id) else {
+        let Some(segment) = self.marks[id.index()].start else {
             return Ok(());
         };
         self.close(context)?;

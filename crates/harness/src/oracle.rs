@@ -985,14 +985,22 @@ struct Log {
 fn parse_io_log(log: &str) -> anyhow::Result<Log> {
     let mut parsed = Log::default();
     for line in log.lines() {
-        let fields: Vec<&str> = line.split_whitespace().collect();
+        // A run logs lines by the hundred thousand: split them without allocating. More fields
+        // than any line has (10) match no line.
+        let mut words = [""; 10];
+        let mut count = 0;
+        for (slot, word) in words.iter_mut().zip(line.split_ascii_whitespace()) {
+            *slot = word;
+            count += 1;
+        }
+        let fields = &words[..count];
         let octal = |field: &str| u16::from_str_radix(field, 8).ok();
         let flag = |field: &str| match field {
             "0" => Some(false),
             "1" => Some(true),
             _ => None,
         };
-        let ok = match fields[..] {
+        let ok = match *fields {
             ["M", index, cycle, stolen, isr, in_isr, allowed, rupt, word] => (|| {
                 parsed.marks.push(Mark {
                     index: index.parse().ok()?,

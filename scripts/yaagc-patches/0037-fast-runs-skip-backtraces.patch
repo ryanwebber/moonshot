@@ -1,0 +1,93 @@
+yaAGC: --fast runs skip what no driver reads, and build at -O2.
+
+Profiling a restart sweep (restart::dsky_flash_load) found half of
+yaAGC's time in work nothing reads:
+
+- each jump copied the whole erasable into the backtrace ring
+  (BacktraceAdd), for a `backtrace` command the harness never sends:
+  a fifth of a run. --fast now turns backtraces off.
+- each cycle called SimSetCycleCount, whose sysconf is for pacing to
+  real time, which --fast doesn't do: 5%.
+- each instruction fetched itself twice (DbgGetFromZ) for the
+  debugger's infinite-loop test, which only --inhibit-alarms uses, and
+  for pattern breakpoints, which the harness doesn't set: a tenth.
+  Both fetch only when they use it.
+
+The engine builds at -O2 rather than -O1. Together these cut a run's
+CPU by about 40%.
+
+diff --git a/yaAGC/Makefile b/yaAGC/Makefile
+index 9ed7ad9..1ed98fb 100644
+--- a/yaAGC/Makefile
++++ b/yaAGC/Makefile
+@@ -205,7 +205,7 @@ checkdec.o: ../Tools/checkdec.c
+ 	${cc} ${CFLAGS} ${CFLAGS2} -O0 -DNVER=${NVER} -DINSTALLDIR="\"${PREFIX}/bin\"" -c -o $@ $<
+ 
+ %.o:	%.c agc_engine.h
+-	${cc} -O1 ${CFLAGS0} ${CFLAGS2} -DNVER=${NVER} -DINSTALLDIR="\"${PREFIX}/bin\"" -c -o $@ $<
++	${cc} -O2 ${CFLAGS0} ${CFLAGS2} -DNVER=${NVER} -DINSTALLDIR="\"${PREFIX}/bin\"" -c -o $@ $<
+ 
+ #----------------------------------------------------------------------------------
+ # Building for multiple architectures, using IMCROSS. 
+diff --git a/yaAGC/agc_debugger.c b/yaAGC/agc_debugger.c
+index a9bed25..4dcd604 100644
+--- a/yaAGC/agc_debugger.c
++++ b/yaAGC/agc_debugger.c
+@@ -224,11 +224,10 @@ DbgHasBreakEvent ()
+ 	}
+       else
+ 	{
+-	  int Value;
+-	  Value = DbgGetFromZ (Debugger.State);
+-
+-	  /* Detect certain types of impending infinite loops. */
+-	  if (InhibitAlarms && !(Value & 0177777) && !Debugger.State->Erasable[0][0])
++	  /* Detect certain types of impending infinite loops. moonshot: the
++	     instruction is fetched only when the test can use it: it was a tenth
++	     of a run, for every instruction. */
++	  if (InhibitAlarms && !(DbgGetFromZ (Debugger.State) & 0177777) && !Debugger.State->Erasable[0][0])
+ 	    {
+ 	      /* Infinite Loop break on next instruction */
+ 	      BreakFlag = DebugMode = 1;
+@@ -654,7 +653,7 @@ DbgMonitorBreakpoints (void)
+   int Value;
+   SymbolLine_t *Line;
+ 
+-  Value = DbgGetFromZ (Debugger.State);
++  Value = -1;	// moonshot: fetched at the first pattern, the only breakpoint that reads it
+   CurrentZ = Debugger.State->Erasable[0][RegZ];
+   CurrentBB = (Debugger.State->Erasable[0][RegBB] & 076007)
+       | (Debugger.State->InputChannel[7] & 0100);
+@@ -666,6 +665,8 @@ DbgMonitorBreakpoints (void)
+ 	  && DbgCheckBreakpoint (&Breakpoints[i]))
+ 	{
+ 	  // Pattern!
++	  if (Value < 0)
++	    Value = DbgGetFromZ (Debugger.State);
+ 	  if (Breakpoints[i].Address12 == (Value & Breakpoints[i].vRegBB))
+ 	    {
+ 	      printf ("Hit pattern, Value=" PAT " Mask=" PAT
+diff --git a/yaAGC/agc_simulator.c b/yaAGC/agc_simulator.c
+index cac56ce..2a18944 100644
+--- a/yaAGC/agc_simulator.c
++++ b/yaAGC/agc_simulator.c
+@@ -306,14 +306,17 @@ void SimExecute(void)
+ {
+ 	/* moonshot: with --fast, run the engine flat out. The AGC's own timers count
+ 	   CycleCounter, not the host clock, so only the wall-clock rate changes.
+-	   There are no periodic core dumps in this mode. */
++	   There are no periodic core dumps in this mode, and no pacing, so no
++	   CycleCount (sysconf each cycle was 5% of a run). Nor backtraces: each
++	   jump copied the whole erasable for a `backtrace` no driver asks for
++	   (a fifth of a run). */
+ 	if (Simulator.Options->fast)
+ 	{
++		BacktraceInitialized = -1;
+ 		while(1)
+ 		{
+ 			if (Simulator.Options->debug && DbgExecute()) continue;
+ 			SimExecuteEngine();
+-			SimSetCycleCount(SIM_CYCLECOUNT_INC);
+ 		}
+ 	}
+ 
