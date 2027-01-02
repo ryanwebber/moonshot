@@ -500,3 +500,25 @@ fn a_wake_is_charged_only_the_selects_of_one_activation_of_its_own() {
     )));
     assert!(soon >= one + walk, "soon {soon}, one {one}, walk {walk}");
 }
+
+#[test]
+fn a_response_past_its_limit_is_reported_as_over_not_as_no_bound() {
+    // STEER is over its 2 cs deadline (the DSKY's job can run first for longer). It starts WORK,
+    // so once STEER's response is past its limit WORK's starts, and the busy period with them,
+    // have no bound, and the next round has none for anything: the errors are still STEER's
+    // misses, by how much.
+    let c = compiled(
+        "state main () { $core::start(STEER); done; }\n\
+         job STEER(priority: 15, deadline: 2cs) {\n\
+             state start () { $core::start(WORK); goto wait(for: 40cs) then goto start; }\n\
+         }\n\
+         job WORK(priority: 12) { state start () { goto wait(for: 50cs) then goto last(); } }\n\
+         state last () { done; }\n",
+    );
+    let f = findings(&c);
+    assert_eq!(f.len(), 2, "{f:?}");
+    for (f, release) in f.iter().zip(["start", "wake"]) {
+        let over = format!("E1007: job STEER's response to a {release} is over its deadline of 2 cs by at least ");
+        assert!(f.starts_with(&over), "{f}");
+    }
+}

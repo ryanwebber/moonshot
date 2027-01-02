@@ -902,8 +902,9 @@ called `Unbounded`, never accepted.
   starting from its last bound. The cap of `4 × (roots + 4)` counts these outer rounds. A loop that
   hasn't settled by then makes every response `Unbounded`, and every `k_T` 4.
 - **Over and Unbounded.** A response that passes its limit stops there and is `Over`, reported as
-  "over by at least N mct". Only the responses that depend on it, through its jitter or its
-  requests, become `Unbounded`. A response with no bound and no deadline, period or `every` to
+  "over by at least N mct", even where a later round loses its bound: the ones that depend on it,
+  through its jitter or its requests, become `Unbounded`, which can reach the busy period and so
+  every response, and those aren't reported beside it. A response with no bound and no deadline, period or `every` to
   check is listed in the report as `no bound` and fails nothing. After an E1006 or E1003, a
   response with no bound isn't reported again (8.7).
 - **Blocking.** `B_int` is the longest of the job code's stretches, `dispatch`, `idle` and one

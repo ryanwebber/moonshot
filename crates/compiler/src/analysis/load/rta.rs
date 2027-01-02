@@ -115,6 +115,8 @@ pub struct Response {
     pub release: Release,
     pub bound: Bound,
     pub limit: Option<Limit>,
+    /// The most it was seen past its limit in a round, where a later round lost its bound.
+    pub over: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -258,6 +260,8 @@ impl Check<'_> {
         let rounds = 4 * (nj + nt + 4);
         let mut settled = false;
         let mut last_sets = vec![Some(0); sets.len()];
+        // Each item's Over in any round, for [`Response::over`].
+        let mut over = vec![None; items.len()];
         for _ in 0..rounds {
             let (per_set, busy) = self.busy(interface, &state, blocking, sets);
             last_sets = per_set;
@@ -266,6 +270,11 @@ impl Check<'_> {
                 .zip(&bounds)
                 .map(|(item, &last)| self.respond(interface, &state, item, (blocking, busy[item.root]), sets, last))
                 .collect();
+            for (o, b) in over.iter_mut().zip(&new) {
+                if let Bound::Over(v) = *b {
+                    *o = Some(o.map_or(v, |u: u64| u.max(v)));
+                }
+            }
             let mut next = State {
                 busy,
                 resp: vec![Some(0); nj + nt],
@@ -306,8 +315,8 @@ impl Check<'_> {
         let alarms = self.alarms(interface, settled.then_some(&state), sets, &last_sets);
         let of: Vec<Response> = items
             .iter()
-            .zip(&bounds)
-            .map(|(item, &bound)| Response {
+            .zip(bounds.iter().zip(&over))
+            .map(|(item, (&bound, &over))| Response {
                 name: if item.root < nj {
                     self.lir.jobs[item.root].name
                 } else {
@@ -317,6 +326,7 @@ impl Check<'_> {
                 release: item.release,
                 bound,
                 limit: item.limit,
+                over: over.filter(|_| bound == Bound::Unbounded),
             })
             .collect();
         Responses {
@@ -411,17 +421,31 @@ impl Check<'_> {
 
     /// E1007 and E1008 for each response over its limit or with no bound.
     pub(super) fn misses(&mut self, responses: &Responses) {
+        let over = responses
+            .of
+            .iter()
+            .any(|r| matches!(r.bound, Bound::Over(_)) || r.over.is_some());
         for r in &responses.of {
-            self.miss(r);
+            self.miss(r, over);
         }
     }
 
-    /// A response with no bound after an E1006 or E1003 isn't reported again: that's its cause,
-    /// or the first thing to fix (8.7).
-    fn miss(&mut self, r: &Response) {
+    /// A response with no bound after an E1006 or E1003, or beside one past its limit (`over`), isn't
+    /// reported: that's its cause, or the first thing to fix (8.7).
+    fn miss(&mut self, r: &Response, over: bool) {
         let Some(limit) = r.limit else { return };
         let caused = |d: &Diagnostic| matches!(d.code, Code::Overload | Code::PeriodNeeded);
         if r.bound == Bound::Unbounded && self.findings.iter().any(caused) {
+            return;
+        }
+        // One seen past its limit before a later round lost its bound is reported as past it: every
+        // round climbs from under the fixpoint, so that's a true 'at least'. The rest then have
+        // no bound because of it.
+        let bound = match (r.bound, r.over) {
+            (Bound::Unbounded, Some(v)) => Bound::Over(v),
+            (b, _) => b,
+        };
+        if bound == Bound::Unbounded && over {
             return;
         }
         let nj = self.lir.jobs.len();
@@ -443,7 +467,7 @@ impl Check<'_> {
             Limit::Period(_) | Limit::Every(_) => Code::PeriodOverrun,
         };
         let over = |v: u64| (v - cs).div_ceil(3);
-        let (message, label) = match r.bound {
+        let (message, label) = match bound {
             Bound::Met(v) if v <= cs => return,
             Bound::Met(v) => (
                 format!(
@@ -474,7 +498,7 @@ impl Check<'_> {
             ),
         };
         let mut d = Diagnostic::error(code, message, span, label);
-        if r.bound == Bound::Unbounded {
+        if bound == Bound::Unbounded {
             d = d.with_note("something it waits on has no bound: a response past its limit, or work that never settles");
         }
         self.findings
