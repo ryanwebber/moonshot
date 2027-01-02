@@ -247,6 +247,49 @@ pub fn poison(lir: &mut Lir) {
     }
 }
 
+/// The parts whose words this liveness finds live where a body starts (past its poison) or where
+/// a restart resumes: words some path reads before it writes them, as the verifier sees it. An
+/// exchange reads the word into a register, and a register read on only some paths (`LIMIT`'s L,
+/// when A is ±0) keeps it live. The overlay gives these no span ([`crate::layout`]'s rule 1b);
+/// `None` when the verifier can't follow the program, which [`check`] reports. The poison's
+/// writes are left out, so a poisoned build gets what the flight build does.
+pub(crate) fn live_at_starts(lir: &Lir) -> Option<HashSet<(InstanceId, FrameSlot)>> {
+    let frames = Frames::sequential(lir);
+    let owners = Owners::new(lir, &frames);
+    let mut graph = Graph::build(lir, &owners).ok()?;
+    for node in &mut graph.nodes {
+        if lir.instances[node.instance].poisoned.contains(&node.item) {
+            node.reads.clear();
+            node.writes.clear();
+            node.swaps.clear();
+        }
+    }
+    let restarts = restarts(lir, &graph);
+    let live = liveness(&graph, &owners, &restarts);
+    let mut starts: HashSet<NodeId> = restarts.iter().flatten().copied().collect();
+    starts.extend(graph.nodes.iter().filter_map(|node| node.to_start));
+    // The first node of each body, in item order, past its poison.
+    let mut first: HashMap<InstanceId, (usize, NodeId)> = HashMap::new();
+    for (i, node) in graph.nodes.iter().enumerate() {
+        if !lir.instances[node.instance].poisoned.contains(&node.item) {
+            let at = first.entry(node.instance).or_insert((node.item, i));
+            if node.item < at.0 {
+                *at = (node.item, i);
+            }
+        }
+    }
+    starts.extend(first.values().map(|&(_, i)| i));
+    let mut parts = HashSet::new();
+    for s in starts {
+        for (w, &(instance, slot, _, _)) in owners.words.iter().enumerate() {
+            if live.ins[s].has(REGISTERS + w) {
+                parts.insert((instance, slot));
+            }
+        }
+    }
+    Some(parts)
+}
+
 /// A word of a workspace pool: its switched bank, or `None` for `FRAMES`, and its offset there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Address(Option<u8>, u32);

@@ -725,3 +725,30 @@ sub f(n: int) -> int {
         "i1.s2 is written while i1.s1 is live",
     );
 }
+
+/// `TC LIMIT`, on an overflow path, may read L (the sign, when A is ±0), and here L holds the
+/// old second word of the `DXCH` that stores `n as dp<B28>`: so that word is live from the
+/// state's entry, as the verifier sees it, and gets no span (`live_at_starts`). Range analysis
+/// removes the check; `verify_analyses`, which program tests build with, keeps it.
+#[test]
+fn a_word_read_before_its_span_keeps_its_own() {
+    let mut sources = SourceMap::new();
+    let entry = sources.add(
+        "main.moon",
+        "
+state main () {
+    let a: sp<B3> = 2.50048828125;
+    $tests::set_raw(slot: 0, value: a as dp<B10>);
+    let n: int = 100;
+    $tests::set_raw(slot: 1, value: (n as dp<B28>) as dp<B12>);
+    done;
+}
+",
+    );
+    let options = Options {
+        verify_analyses: true,
+        ..Options::default()
+    };
+    let c = compile(sources, entry, options);
+    assert!(!c.has_untimed_errors(), "{}", c.render_diagnostics());
+}

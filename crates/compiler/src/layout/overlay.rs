@@ -268,10 +268,17 @@ impl Frames {
 /// read passes its write, or at a save routine's top while its save is pending, rerunning the
 /// routine. So a slot a save routine names gets no span, and the routines, which are entered by
 /// `TC SAVE` and return past it, touch no slot that has one. A part another body's code names
-/// (a slot a callee reads by reference) gets no span. The poison's writes at the entry
-/// (`LirBody::poisoned`) aren't uses: they go where the words hold nothing yet.
+/// (a slot a callee reads by reference) gets no span, and nor does one whose words the verifier
+/// finds live at the body's start or at a restart's resume point
+/// ([`live_at_starts`](crate::verify::overlay::live_at_starts)): some path reads it before the
+/// span begins, as an exchange's old value into a register that `LIMIT` may read. The poison's
+/// writes at the entry (`LirBody::poisoned`) aren't uses: they go where the words hold nothing
+/// yet.
 fn spans(lir: &Lir, named: &HashSet<(InstanceId, FrameSlot, InstanceId)>) -> HashMap<(InstanceId, FrameSlot), (usize, usize)> {
     let mut spans = HashMap::new();
+    let Some(live) = crate::verify::overlay::live_at_starts(lir) else {
+        return spans;
+    };
     for (id, body) in lir.instances.iter_enumerated() {
         let at: HashMap<Label, usize> = body
             .items
@@ -333,7 +340,11 @@ fn spans(lir: &Lir, named: &HashSet<(InstanceId, FrameSlot, InstanceId)>) -> Has
         for (slot, mut span) in of {
             let FrameSlot::Mir(s) = slot else { continue };
             let local = !matches!(body.frame.slots[s].what, SlotUse::Param(_));
-            if !local || saved.contains(&slot) || named.iter().any(|&(owner, part, _)| owner == id && part == slot) {
+            if !local
+                || saved.contains(&slot)
+                || live.contains(&(id, slot))
+                || named.iter().any(|&(owner, part, _)| owner == id && part == slot)
+            {
                 continue;
             }
             while let Some(&(to, from)) = loops
