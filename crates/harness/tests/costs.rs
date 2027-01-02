@@ -70,10 +70,14 @@ enum Probe {
     Scan,
     /// An interrupt's whole run, from the instruction it comes in after to that instruction's
     /// next, less the instruction's own cycles: spun for (`Gen::spin`). T3RUPT's with nothing due;
-    /// T4RUPT's with pinball's tick at its dearest.
+    /// T4RUPT's is each 120 ms run, the one with pinball's tick (`PINT4`). A T4RUPT spin measures
+    /// each of its runs as the kind it is (`Span::spun`).
     Rupt(Rupt),
-    /// A T4RUPT run whose pinball tick has nothing run out, or that has no tick: its `pass`.
+    /// A 20 ms T4RUPT run that turns the relays off after a send (`QUIKOFF`): its `pass`.
     T4Pass,
+    /// Any other 20 ms T4RUPT run, which looks for a display word to send (`DSPOUTSB`), or finds
+    /// none and goes back to 120 ms (`NODSPY`): its `send`.
+    T4Send,
     /// T5RUPT's run with the T5 task's row, armed or not, less the task's own `TCF T5OVER`: in the
     /// interpreting sizes' programs, which have one (`T5ROW`); the others' T5RUPT has none.
     T5Task,
@@ -156,7 +160,7 @@ fn code_cycles(from: &Hit, to: &Hit) -> u64 {
 }
 
 impl Span {
-    fn measure(&self, hits: &[Hit]) -> Option<Measured> {
+    fn measure(&self, hits: &[Hit]) -> Option<Vec<Measured>> {
         let find = |label: &str, after: usize| hits[after..].iter().position(|hit| hit.label == label).map(|i| i + after);
         let start = match &self.after {
             Some(after) => find(after, 0)? + 1,
@@ -186,22 +190,24 @@ impl Span {
         if self.probe == Probe::Due(Due::Task) {
             parts.remove(1); // The task's own code, its run's cost.
         }
-        Some(Measured {
+        Some(vec![Measured {
             probe: self.probe,
             variant: self.variant,
             parts,
-        })
+        }])
     }
 
     /// A spin's hits, from the loop's first round to its end: each round with an interrupt in it
-    /// less the least round, the worst of them. A spin with several interrupts counts only the
-    /// rounds its handler's entry label (`handler`) is hit in.
-    fn spun(&self, hits: &[Hit]) -> Measured {
+    /// less the least round, the worst of them. A T4RUPT spin has several runs, each measured as
+    /// the kind it is, by the labels it hits: the 120 ms run, with pinball's tick (`PINT4`), as
+    /// T4RUPT's `cost`; a 20 ms run that turns the relays off (`QUIKOFF`) as its `pass`; any other
+    /// 20 ms run, which looks for a word to send, as its `send`. Each kind the spin ran is one [`Measured`], its worst run.
+    fn spun(&self, hits: &[Hit]) -> Vec<Measured> {
         let what = format!("{:?} {:?}", self.probe, self.variant);
         let rupts: Vec<usize> = (0..hits.len()).filter(|&i| hits[i].label == "NOQRSM").collect();
-        let label = handler(self.probe);
+        let t4 = self.probe == Probe::Rupt(Rupt::T4);
         assert!(
-            rupts.len() == 1 || label.is_some(),
+            rupts.len() == 1 || t4,
             "{what}: {} interrupts in the spin, not 1",
             rupts.len()
         );
@@ -211,24 +217,41 @@ impl Span {
             .map(|w| code_cycles(&hits[w[0]], &hits[w[1]]))
             .min()
             .unwrap_or_else(|| panic!("{what}: no round"));
-        let worst = rounds
-            .windows(2)
-            .filter(|w| rupts.iter().any(|&r| w[0] < r && r < w[1]))
-            .filter(|w| label.is_none_or(|label| hits[w[0]..w[1]].iter().any(|hit| hit.label == label)))
-            .map(|w| code_cycles(&hits[w[0]], &hits[w[1]]))
-            .max()
-            .unwrap_or_else(|| panic!("{what}: the interrupt came outside the loop's rounds"));
-        Measured {
-            probe: self.probe,
-            variant: self.variant,
-            parts: vec![worst - least],
+        let mut worst: BTreeMap<&str, (Probe, u64)> = BTreeMap::new();
+        for w in rounds.windows(2).filter(|w| rupts.iter().any(|&r| w[0] < r && r < w[1])) {
+            let run = &hits[w[0]..w[1]];
+            let hit = |label: &str| run.iter().any(|hit| hit.label == label);
+            let probe = match self.probe {
+                Probe::Rupt(Rupt::T4) if !hit("T4RUPT") => continue,
+                Probe::Rupt(Rupt::T4) if hit("PINT4") => Probe::Rupt(Rupt::T4),
+                Probe::Rupt(Rupt::T4) if hit("QUIKOFF") => Probe::T4Pass,
+                Probe::Rupt(Rupt::T4) => Probe::T4Send,
+                probe => probe,
+            };
+            let cycles = code_cycles(&hits[w[0]], &hits[w[1]]) - least;
+            let entry = worst.entry(probe_name(probe)).or_insert((probe, 0));
+            entry.1 = entry.1.max(cycles);
         }
+        assert!(!worst.is_empty(), "{what}: the interrupt came outside the loop's rounds");
+        worst
+            .into_values()
+            .map(|(probe, cycles)| Measured {
+                probe,
+                variant: self.variant,
+                parts: vec![cycles],
+            })
+            .collect()
     }
 }
 
-/// The label a spin of several interrupts tells its handler's runs by.
-fn handler(probe: Probe) -> Option<&'static str> {
-    matches!(probe, Probe::Rupt(Rupt::T4) | Probe::T4Pass).then_some("T4RUPT")
+/// A probe's name, to key a spin's kinds of run by.
+fn probe_name(probe: Probe) -> &'static str {
+    match probe {
+        Probe::Rupt(rupt) => rupt.name(),
+        Probe::T4Pass => "T4RUPT pass",
+        Probe::T4Send => "T4RUPT send",
+        _ => "other",
+    }
 }
 
 /// The code of one measuring program, in switched banks from 05, each with its own helpers and
@@ -1083,24 +1106,37 @@ fn scenarios(g: &mut Gen) {
     g.relint();
 
     // The interrupts, each run alone. The stub's is T6RUPT's, whose lead-in is the longest.
-    g.spin(Some((Probe::T4Pass, "")), 4, |g| g.overflow("TIME4"));
+    g.spin(Some((Probe::Rupt(Rupt::T4), "")), 4, |g| g.overflow("TIME4"));
     if size.interpreting {
         t5_task(g);
     } else {
         g.spin(Some((Probe::Rupt(Rupt::T5), "")), 4, |g| g.overflow("TIME5"));
     }
-    // T4RUPT's DSPOUT (T4RUPT_PROGRAM.agc), each run measured. The lamps and two DSPTAB words to
-    // send: the 120 ms run that sends the lamps, then the 20 ms passes, each word's send, the
-    // relays off after it, and the pass that finds nothing and goes back to 120 ms. Then one word
-    // where the scan from DSPCNT finds it last, after the other ten, with the lamps and without,
-    // when the 120 ms run sends it.
-    let display: [&[(&str, i32)]; 3] = [
+    // T4RUPT's DSPOUT (T4RUPT_PROGRAM.agc), each run measured and classed by what it ran: a run
+    // with pinball's tick (PINT4) is the 120 ms run, a 20 ms run that turns the relays off
+    // (QUIKOFF) is a pass, any other is a send. The lamps and two DSPTAB words to send: the 120 ms run that sends the
+    // lamps, then the 20 ms passes, each word's send, the relays off after it, and the pass that
+    // finds nothing and goes back to 120 ms. Then one word the scan from DSPCNT 2 finds after its
+    // most looks (2, 1, 0, 10, 9: DSPTAB +8), and one past them (DSPTAB +7, which the scan gives up
+    // on and the next send finds), with the lamps and without, when the 120 ms run sends it.
+    let display: [&[(&str, i32)]; 5] = [
         &[("DSPTAB +11D", -1), ("DSPTAB", -1), ("DSPTAB +10D", -1), ("NOUT", 2)],
-        &[("DSPTAB +11D", -1), ("DSPCNT", 5), ("DSPTAB +5", -1), ("NOUT", 1)],
-        &[("DSPCNT", 5), ("DSPTAB +5", -1), ("NOUT", 1)],
+        &[("DSPTAB +11D", -1), ("DSPCNT", 2), ("DSPTAB +10D", -1), ("NOUT", 1)],
+        &[("DSPCNT", 2), ("DSPTAB +10D", -1), ("NOUT", 1)],
+        &[("DSPTAB +11D", -1), ("DSPCNT", 2), ("DSPTAB +9D", -1), ("NOUT", 1)],
+        &[("DSPCNT", 2), ("DSPTAB +9D", -1), ("NOUT", 1)],
     ];
-    for (variant, words) in ["two words", "one word", "120 ms send"].into_iter().zip(display) {
-        g.spin_for(2000, Some((Probe::T4Pass, variant)), 12, |g| {
+    for (variant, words) in [
+        "two words",
+        "one word",
+        "120 ms send",
+        "one word past the looks",
+        "120 ms send past the looks",
+    ]
+    .into_iter()
+    .zip(display)
+    {
+        g.spin_for(2000, Some((Probe::Rupt(Rupt::T4), variant)), 12, |g| {
             g.op("INHINT", "");
             for &(word, value) in words {
                 g.set(word, value);
@@ -1136,7 +1172,39 @@ fn scenarios(g: &mut Gen) {
         ),
         (Probe::Rupt(Rupt::T4), "two words, PRO pressed", display[0], 0o57777, 1, NONE),
         (
-            Probe::T4Pass,
+            Probe::Rupt(Rupt::T4),
+            "120 ms send, lights test and monitor",
+            display[2],
+            0o77777,
+            1,
+            NONE,
+        ),
+        (
+            Probe::Rupt(Rupt::T4),
+            "120 ms send, PRO pressed",
+            display[2],
+            0o57777,
+            1,
+            NONE,
+        ),
+        (
+            Probe::Rupt(Rupt::T4),
+            "120 ms send, lights test and a key",
+            display[2],
+            0o77777,
+            1,
+            KEYS,
+        ),
+        (
+            Probe::Rupt(Rupt::T4),
+            "120 ms send past the looks, PRO pressed",
+            display[4],
+            0o57777,
+            1,
+            NONE,
+        ),
+        (
+            Probe::Rupt(Rupt::T4),
             "two words, the counts counting",
             display[0],
             0o77777,
@@ -1144,16 +1212,23 @@ fn scenarios(g: &mut Gen) {
             COUNTING,
         ),
         (
-            Probe::T4Pass,
+            Probe::Rupt(Rupt::T4),
             "120 ms send, the counts counting",
             display[2],
             0o77777,
             3,
             COUNTING,
         ),
-        (Probe::T4Pass, "120 ms send, V37 in its gap", display[2], 0o77777, 3, GATED),
         (
-            Probe::T4Pass,
+            Probe::Rupt(Rupt::T4),
+            "120 ms send, V37 in its gap",
+            display[2],
+            0o77777,
+            3,
+            GATED,
+        ),
+        (
+            Probe::Rupt(Rupt::T4),
             "120 ms send, the slot free with nothing for it",
             display[2],
             0o77777,
@@ -1161,7 +1236,7 @@ fn scenarios(g: &mut Gen) {
             FREE,
         ),
         (
-            Probe::T4Pass,
+            Probe::Rupt(Rupt::T4),
             "120 ms send, the monitor's second with the slot busy",
             display[2],
             0o77777,
@@ -2329,7 +2404,7 @@ fn measure_size(toolchain: &Toolchain, size: Size) -> Vec<Measured> {
     let rope = toolchain
         .assemble(&source, &dir, &name)
         .unwrap_or_else(|e| panic!("{e:#}\n(files kept in {})", dir.keep().display()));
-    let mut labels: Vec<&str> = vec!["CHJREL", "NOQRSM", "T4RUPT"];
+    let mut labels: Vec<&str> = vec!["CHJREL", "NOQRSM", "T4RUPT", "PINT4", "QUIKOFF"];
     for span in &spans {
         labels.extend([span.from.as_str(), span.to.as_str()]);
         labels.extend(span.parts.iter().copied());
@@ -2361,7 +2436,7 @@ fn measure_size(toolchain: &Toolchain, size: Size) -> Vec<Measured> {
     );
     spans
         .iter()
-        .map(|span| {
+        .flat_map(|span| {
             span.measure(&observation.hits)
                 .unwrap_or_else(|| panic!("{size:?}: {span:?} never ran\n(files kept in {})", dir.keep().display()))
         })
@@ -2408,6 +2483,7 @@ fn model(probe: Probe) -> Model {
         | Probe::Leave(Symbol::Abtgo | Symbol::Bailout)
         | Probe::Rupt(_)
         | Probe::T4Pass
+        | Probe::T4Send
         | Probe::T5Task => Model::Bound,
         // DDV's worst path is counted from its code (agc::interp::cost::DDV), not found here.
         Probe::Region(ops) if ops.contains(&"DDV") => Model::Bound,
@@ -2709,6 +2785,7 @@ fn declared(probe: Probe) -> Cost {
         Probe::Rupt(rupt) => return interface.handler(rupt).cost.clone(),
         Probe::T5Task => return interface.t5_task().clone(),
         Probe::T4Pass => return Cost::fixed(interface.handler(Rupt::T4).tick.expect("T4RUPT has a `pass`").pass),
+        Probe::T4Send => return Cost::fixed(interface.handler(Rupt::T4).tick.expect("T4RUPT has a `send`").send),
         Probe::Due(due) => {
             let per_due = interface.per_due();
             let cost = match due {
@@ -2826,6 +2903,7 @@ fn the_runtime_costs_what_the_interface_declares() {
     }
     assert!(probes.contains(&Probe::T5Task), "T5RUPT's task isn't measured");
     assert!(probes.contains(&Probe::T4Pass), "T4RUPT's pass isn't measured");
+    assert!(probes.contains(&Probe::T4Send), "T4RUPT's send isn't measured");
     for due in [Due::Wake, Due::Disarmed, Due::Task] {
         assert!(probes.contains(&Probe::Due(due)), "per_due.{due:?} isn't measured");
     }

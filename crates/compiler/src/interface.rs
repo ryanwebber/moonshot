@@ -333,15 +333,20 @@ pub struct Handler {
     /// T5RUPT's run with the program's T5 task, the task's own code aside: `task`. `cost` is its
     /// run when the task doesn't run.
     pub task: Option<Cost>,
-    /// T4RUPT's runs but one each `tick`: each at most `pass`. `cost` is the dearest run, the one
-    /// with pinball's tick (PINT4) at its dearest, which comes at most once each `tick`.
+    /// T4RUPT's runs by kind: [`Tick`]. `cost` is the dearest run, the 120 ms one with pinball's
+    /// tick (PINT4) at its dearest, which comes at most once each `tick`.
     pub tick: Option<Tick>,
 }
 
-/// T4RUPT's runs but one each `every` cs cost at most `pass`: [`Handler::tick`].
+/// T4RUPT's runs, one each [`Handler::every`]: the 120 ms run with pinball's tick at most once
+/// each `every` cs (the `tick`), at most `cost`; the 20 ms runs between that turn the relays off
+/// after a send (QUIKOFF) at most `pass`, and the others, which look for a DSKY word to send, at
+/// most `send`. Each run after a send turns the relays off, and a look that sends nothing goes
+/// back to the 120 ms run on its grid, so the looks, the 120 ms run among them, are every other run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tick {
     pub pass: Mct,
+    pub send: Mct,
     pub every: u64,
 }
 
@@ -740,7 +745,7 @@ impl<'t> Parser<'t> {
             (_, Some(Rupt::Stub)) => &["cost"],
             (_, Some(Rupt::T5)) => &["cost", "every", "task"],
             (_, Some(Rupt::Down)) => &["cost", "every"],
-            _ => &["cost", "every", "pass", "tick"],
+            _ => &["cost", "every", "pass", "send", "tick"],
         };
         let mut fields: HashMap<&str, Value<'t>> = HashMap::new();
         for (field, value) in self.map()? {
@@ -759,14 +764,15 @@ impl<'t> Parser<'t> {
                 return self.fail(format!("`{name}` has no `{field}`"));
             }
         }
-        let (mut cost, mut task, mut pass) = (None, None, None);
+        let (mut cost, mut task, mut pass, mut send) = (None, None, None, None);
         let (mut cs, mut count, mut per_due) = (HashMap::new(), None, None);
         for (field, value) in fields {
             match (field, value) {
                 ("cost", Value::Cost(c)) => cost = Some(c),
                 ("task", Value::Cost(c)) => task = Some(c),
                 ("pass", Value::Cost(c)) if c.terms.is_empty() && c.square.is_none() => pass = Some(c.base),
-                ("pass", _) => return self.fail("`pass` is fixed, `Nmct`"),
+                ("send", Value::Cost(c)) if c.terms.is_empty() && c.square.is_none() => send = Some(c.base),
+                ("pass" | "send", _) => return self.fail(format!("`{field}` is fixed, `Nmct`")),
                 ("every" | "overflow" | "tick", Value::Centis(n)) => {
                     cs.insert(field, n);
                 }
@@ -779,6 +785,11 @@ impl<'t> Parser<'t> {
             }
         }
         let cost = cost.expect("every item has a cost");
+        if let (Some(pass), Some(send)) = (pass, send)
+            && !(pass <= send && send <= cost.base)
+        {
+            return self.fail("T4RUPT's runs are `pass` <= `send` <= `cost`");
+        }
         Ok(Some(match rupt {
             _ if kind == "path" => Item::Path(name, cost),
             _ if kind == "counters" => {
@@ -798,7 +809,11 @@ impl<'t> Parser<'t> {
                     cost,
                     every: cs.get("every").copied(),
                     task,
-                    tick: pass.map(|pass| Tick { pass, every: cs["tick"] }),
+                    tick: pass.zip(send).map(|(pass, send)| Tick {
+                        pass,
+                        send,
+                        every: cs["tick"],
+                    }),
                 }),
                 per_due,
             ),
@@ -1520,9 +1535,12 @@ mod tests {
             ),
             ("every: 2cs", "every: 2mct", "`every` is a time, `Ncs`"),
             ("every: 2cs", "every: 1.5cs", "`1.5cs` isn't a whole number"),
-            ("cost: 230mct, every: 2cs,", "cost: 230mct,", "`T4RUPT` has no `every`"),
+            ("cost: 263mct, every: 2cs,", "cost: 263mct,", "`T4RUPT` has no `every`"),
             ("tick: 12cs", "tick: 12mct", "`tick` is a time, `Ncs`"),
-            ("pass: 1", "pass: 1mct * jobs + 1", "`pass` is fixed"),
+            ("pass: 6", "pass: 1mct * jobs + 6", "`pass` is fixed"),
+            ("send: 1", "send: 1mct * jobs + 1", "`send` is fixed"),
+            ("send: 164mct", "send: 60mct", "runs are `pass` <= `send` <= `cost`"),
+            ("cost: 263mct, every: 2cs,", "cost: 100mct, every: 2cs,", "<= `cost`"),
             ("wake: ", "colour: 1mct, wake: ", "not `colour`"),
             ("disarmed: ", "wake: 1mct, disarmed: ", "not `wake`"),
             (counters, "", "no `extern counters`"),

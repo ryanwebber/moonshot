@@ -426,21 +426,19 @@ extern interrupt T3RUPT {
     per_due: { wake: 64mct, disarmed: 53mct, task: 163mct + 42mct * timers },
 }
 
-// T4RUPT_PROGRAM.agc sets TIME4 for 120 ms, or 20 ms while a display goes out; the cost is a
-// run of DSPOUT that sends a display word, then pinball's tick (PINT4) at its dearest: PRO goes
-// down (channel 32 bit 14), and the tick queues it and starts the DSKY job; or the lights test
-// starts while a key waits on the key bucket, whose debt falls to 63, and the tick starts the job.
-// costs.rs measures them, the lights test's 5 s and the monitor's 0.96 s both running out, and the
-// 20 ms passes. The dearest measures 221 mct, with the DSKY row in a program, which can refuse the
-// start; 9 more is for a row in none, whose start goes on to set its word (sched.agc JOBSTRTA).
-// Pinball's work is the DSKY job's. Only a tick that starts the job or queues PRO costs more than
-// `pass`, and the tick comes at most every 120 ms, so `pass` is every other run at its dearest (a
-// 120 ms send whose tick counts down the lights test, the monitor, the display slot, V37's gap and
-// the key bucket's debt; or whose tick finds the slot free with a V37 answer in its gap, or with
-// nothing for it) and `tick`, 12 cs, the least time between two dear runs: the load check charges
-// `pass` every 2 cs and the rest of `cost` every 12 cs.
+// T4RUPT_PROGRAM.agc runs every 2 cs, in three kinds of run (costs.rs measures each run and
+// checks it against its kind's). The 120 ms run, every `tick` (12 cs): DSPOUT sends the lamps or
+// a display word, then pinball's tick (PINT4); `cost` is it at its dearest, the scan's longest
+// look for the word and the tick starting the DSKY job (the lights test's 5 s and the monitor's
+// 0.96 s both running out), or queueing PRO (channel 32 bit 14 down). It measures 254 mct, with
+// the DSKY row in a program, which can refuse the start; 9 more is for a row in none, whose start
+// goes on to set its word (sched.agc JOBSTRTA). Pinball's work is the DSKY job's. Between two,
+// while words wait, 20 ms runs alternate: one that looks for a word to send, at most `send` (the
+// scan looks at three entries a run, DSPLOOKS), or finds none and goes back to the 120 ms run;
+// then one that turns the relays off, at most `pass`. The load check charges `pass` every 2 cs,
+// `send`'s more every 4 cs, and `cost`'s more every 12 cs.
 extern interrupt T4RUPT {
-    cost: 230mct, every: 2cs, pass: 153mct, tick: 12cs,
+    cost: 263mct, every: 2cs, pass: 69mct, send: 164mct, tick: 12cs,
 }
 
 // T5DISP (adapted/t5disp.agc) sets TIME5 on every run: to the T5 task's `every`, or 100 ms with

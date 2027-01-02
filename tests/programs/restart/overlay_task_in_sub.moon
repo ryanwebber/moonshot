@@ -22,7 +22,8 @@ var samples: Count = 0;    // SAMPLE's
 
 task SAMPLE (every: 3cs) {
     sub run() {
-        // The next count, by way of enough temporaries to cover MAIN's words, were they shared.
+        // The next count, by way of enough temporaries to cover MAIN's words, were they shared:
+        // all live until the sum, so each takes a word of its own.
         let a: int = samples as int;
         let b: int = a + 1;
         let c: int = b + 1;
@@ -33,7 +34,7 @@ task SAMPLE (every: 3cs) {
         let h: int = g + 1;
         let i: int = h + 1;
         let j: int = i + 1;
-        samples = saturate((j - 8) as Count);
+        samples = saturate((a + b + c + d + e + f + g + h + i + j - 9 * a - 44) as Count);
         if samples == 18 {
             $core::disarm(SAMPLE);
         }
@@ -82,7 +83,8 @@ state check (polls: int) {
     done;
 }
 
-// How many samples SAMPLE took while it ran, by way of temporaries that add up to nothing.
+// How many samples SAMPLE took while it ran, by way of temporaries that add up to nothing, all
+// live until the sum so that SAMPLE's would clobber them, were they shared.
 sub mix(n: int) -> int {
     let before: int = samples as int;
     let t0: int = n + n;
@@ -94,5 +96,5 @@ sub mix(n: int) -> int {
     let t6: int = t5 + n - n;
     let t7: int = t6 + n - n;
     let t8: int = t7 + n - n;
-    return t8 - n - n + (samples as int) - before;
+    return (t0 + t1 + t2 + t3 + t4 + t5 + t6 + t7 + t8 - 18 * n) as int + (samples as int) - before;
 }

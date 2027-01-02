@@ -358,7 +358,8 @@ cuts change these behaviours. Each is marked `MOONSHOT` in the source.
   radar, IMU and DAP monitors (`T4JUMP`) are cut.
 - **The display and pinball.** `DSPOUT` sends `DSPTAB` to the DSKY on channel 10 as
   Luminary's did: an entry written as the complement of its relay word (bit 11 a sign, bits 10-6
-  and 5-1 two digits' relay codes) goes out at the next T4RUPT, one entry every 20 ms, and
+  and 5-1 two digits' relay codes) goes out at a later T4RUPT, one entry every 40 ms (each send
+  turns its relays off 20 ms on), the scan looking at three entries a run so that a send stays cheap, and
   `DSPTAB +11D`'s lamps with bit 15 set. Every restart blanks the digits and resends the lamps,
   keeping PROG, GIMBAL LOCK and NO ATT, as `STARTSB2` did, and clears pinball's words (verb, noun,
   the three registers, `DSPCOUNT`, `REQRET`, `LOADSTAT`, `MONSAVE`, the key count, the flash's `CADRSTOR` and `NVDUE`, the display slot's `ENTDUE` and `HVYCNT` and the rest: 34 words, not
@@ -417,8 +418,9 @@ cuts change these behaviours. Each is marked `MOONSHOT` in the source.
   `PINSTD`'s two, which the default noun hook shows. A program noun's load is decimal: a sign
   and five digits, or OPR ERR. Its work is the job's, at the
   job's priority (24): in the interrupts, held off, a key costs at most 85 MCT (`KEYRUPT1` to
-  `RESUME`) and T4RUPT's tick at most 89 more (`PINT4` to `RESUME`); T4RUPT's dearest run, a PRO
-  press or the lights test's start with a key waiting on the bucket, is 221 MCT in all
+  `RESUME`) and T4RUPT's tick at most 89 more (`PINT4` to `RESUME`); T4RUPT's dearest run, the 120 ms
+  one with the lights test and a monitor due as it sends the lamps, is 254 MCT in all, a
+  relays-off run 69 and a send 164
   (crates/harness/tests/costs.rs). A call of `PINJKEY` returns within 700 MCT
   or ends the job within 150, and one of `PINSHOW` is at most 2800 MCT, as their interface entries say; the
   dearest measured is 2755 MCT, a monitor's round with the interrupts it takes (`pinballs_worst_key_and_tick` in crates/harness/tests/runtime.rs

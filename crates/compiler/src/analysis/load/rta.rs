@@ -531,10 +531,13 @@ impl Check<'_> {
         if let Some(every) = t4.every {
             let cost = self.timing.at(&t4.cost).get();
             sum += match t4.tick {
-                // A run but one each tick is at most its `pass`.
+                // Its runs by kind (interface::Tick): a `pass` each run, a send's more each other
+                // run and the 120 ms run's more each tick.
                 Some(tick) => {
-                    let pass = tick.pass.get();
-                    w.div_ceil(every * CS) * 3 * pass + w.div_ceil(tick.every * CS) * 3 * cost.saturating_sub(pass)
+                    let (pass, send) = (tick.pass.get(), tick.send.get());
+                    w.div_ceil(every * CS) * 3 * pass
+                        + w.div_ceil(2 * every * CS) * 3 * (send - pass)
+                        + w.div_ceil(tick.every * CS) * 3 * cost.saturating_sub(send)
                 }
                 None => w.div_ceil(every * CS) * 3 * cost,
             };
