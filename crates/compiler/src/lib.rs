@@ -700,6 +700,17 @@ fn run(c: &mut Compilation, entry: FileId, test: Option<FileId>, options: Option
     c.roots = Some(roots);
     c.yields = Some(yields);
     let Ok(mut lir) = lowered else { return };
+    let asm: std::collections::HashSet<syntax::Span> = mir
+        .bodies
+        .iter()
+        .flat_map(|body| body.blocks.iter())
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match stmt {
+            mir::Stmt::Asm { span, .. } => Some(*span),
+            _ => None,
+        })
+        .collect();
+    lir::peephole::run(&mut lir, &asm);
     verified(|| lir.verify());
     verified(|| lower::verify_exits(&lir, mir, c.facts.as_ref().expect("analysed")));
     if analysis::pushdown::check(&analysis::pushdown::regions(&lir), &mut c.diagnostics) {

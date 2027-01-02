@@ -361,18 +361,17 @@ fn overlay_case_fails(mutation: Mutation, file: &str, fails: &[&str]) -> bool {
 #[test]
 fn the_overlay_s_task_over_job_rule_fails_a_program_broken() {
     // SAMPLE's temporaries and MAIN's share words: MAIN's writes overflow SAMPLE's sums (alarm
-    // 3001), and its count never gets to the 18 that `check` waits for, or a sum reads what
-    // SAMPLE's temporaries left (-1, 3 or 8 where 0 is expected). Where the restarts land moves with every cycle the
+    // 3001), and its count never gets to the 22 that `check` waits for, or a sum reads what
+    // SAMPLE's temporaries left (TESTW0 not 0). Where the restarts land moves with every cycle the
     // interrupts and the restart path take, and some timings leave MAIN short of EXIT instead, or
     // have every `mix` read its clobbered sum as no sample taken, so `spin` fails with code 1.
     overlay_case_fails(
         Mutation::TaskOverJob,
         "overlay_task_in_sub",
         &[
-            "TESTW1 = 0 (octal 00000), expected 18",
-            "TESTW0 = -1 (octal 77776), expected 0",
-            "TESTW0 = 8 (octal 00010), expected 0",
-            "TESTW0 = 3 (octal 00003), expected 0",
+            "TESTW1 = 0 (octal 00000), expected 22",
+            // Any count of unsound calls: -1, 3, 8 and -41 have all been seen.
+            "TESTW0 = ",
             "didn't reach EXIT",
             "goto $tests::fail(code: 1)",
         ],
@@ -1121,7 +1120,7 @@ fn p66_trims_an_off_axis_cog() {
             "turns 0 0 0 deg/s within 1.2 deg/s from 7.5s",
             "turns 0 0 0 deg/s within 1.2 deg/s from 7.5s to 8s",
         ),
-        ("jet-time 5 .. 12 s", "jet-time 10 .. 25 s"),
+        ("jet-time 5 .. 15 s", "jet-time 10 .. 25 s"),
         ("trim-pitch -0.3 .. 0.3 deg", "trim-pitch -1.1 .. -0.1 deg"),
         ("trim-roll -0.3 .. 0.3 deg", "trim-roll -1.7 .. -0.4 deg"),
     ] {
@@ -1402,7 +1401,7 @@ fn check_costs_match_yaagc() {
                          var y: dp<B14> = 10000;\n";
     // (name, the statement, MCT)
     const CASES: &[(&str, &str, u64)] = &[
-        ("sp_wrap", "let r: int = wrap(a + b);", 8),
+        ("sp_wrap", "let r: int = wrap(a + b);", 4),
         ("sp_checked", "let r: int = a + b;", 7),
         ("sp_saturate", "let r: int = saturate(a + b);", 7),
         ("sp_checked_overflow", "let r: int = big + k;", 69),

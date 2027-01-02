@@ -1,31 +1,31 @@
-error[E1002]: task TICK's run: WCET 306 mct, over its budget of 1ms (85⅓ mct) by 220⅔ mct
+error[E1002]: task TICK's run: WCET 302 mct, over its budget of 1ms (85⅓ mct) by 216⅔ mct
   --> tests/programs/err_budget.moon:13:9
    |
 12 |     @budget(1ms)
    |     ------------ its budget
 13 |     sub run() {
-   |         ^^^ WCET 306 mct
+   |         ^^^ WCET 302 mct
    |
    = note: its worst path calls the runtime, at this program's sizes: CHKFAIL 60 mct, LIMIT 13 mct, TASKNEXT 217 mct
    = help: make the code shorter, split it at a yield, or raise the budget
 
-error[E1002]: sub add: WCET 33 mct, over its budget of 10mct by 23 mct
+error[E1002]: sub add: WCET 29 mct, over its budget of 10mct by 19 mct
   --> tests/programs/err_budget.moon:19:5
    |
 18 | @budget(10mct)
    | -------------- its budget
 19 | sub add(a: Count, b: Count) -> Count {
-   |     ^^^ WCET 33 mct
+   |     ^^^ WCET 29 mct
    |
    = help: make the code shorter, split it at a yield, or raise the budget
 
-error[E1002]: job SLOW's state start, dispatched: WCET 423 mct, over its budget of 1ms (85⅓ mct) by 337⅔ mct
+error[E1002]: job SLOW's state start, dispatched: WCET 419 mct, over its budget of 1ms (85⅓ mct) by 333⅔ mct
   --> tests/programs/err_budget.moon:25:11
    |
 24 |     @budget(1ms)
    |     ------------ its budget
 25 |     state start () {
-   |           ^^^^^ WCET 423 mct
+   |           ^^^^^ WCET 419 mct
    |
    = note: its worst path calls the runtime, at this program's sizes: AGREE 20 mct, CLOCKNOW 7 mct, OWNWORD 29 mct ×2, SAVE 54 mct, SWRETURN 42 mct, dispatch 156 mct
    = help: make the code shorter, split it at a yield, or raise the budget

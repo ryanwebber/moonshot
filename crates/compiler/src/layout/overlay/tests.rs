@@ -722,7 +722,7 @@ sub f(n: int) -> int {
 }
 ",
         Mutation::TemporaryOverTemporary,
-        "i1.s2 is written while i1.s1 is live",
+        "i1.s3 is written while i1.s1 is live",
     );
 }
 

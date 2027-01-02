@@ -145,6 +145,7 @@ pub const fn interp_reaches(bank: Bank) -> bool {
 }
 
 /// A bank being filled.
+#[derive(Clone)]
 struct Open {
     bank: Bank,
     room: u32,
@@ -419,9 +420,13 @@ fn order(lir: &Lir) -> Vec<Unit> {
             .map(|(id, _)| id)
             .collect();
         let entered = |id: &InstanceId| lir.instances[*id].kind != BodyKind::Sub;
-        for &id in mine.iter().filter(|id| entered(id)) {
-            placed[id] = true;
-            units.push(Unit::Instance(id));
+        // A job's states goto each other, so they go together; a task's `run` has only its
+        // calls, so its subs follow it.
+        if context != Context::Interrupt {
+            for &id in mine.iter().filter(|id| entered(id)) {
+                placed[id] = true;
+                units.push(Unit::Instance(id));
+            }
         }
         if let Context::Job(row) = context {
             units.push(Unit::Resume(usize::from(row.number()) - 1));
@@ -557,6 +562,23 @@ pub fn place(lir: &Lir, spread: bool) -> Result<Placement, Full> {
     }
 }
 
+/// How many of `units` are a task's `run` and the subs placed after it, if the first is a `run`.
+fn task_group(lir: &Lir, units: &[Needs]) -> usize {
+    let body = |needs: &Needs| match needs.unit {
+        Unit::Instance(id) => Some(&lir.instances[id]),
+        _ => None,
+    };
+    match units.first().and_then(body) {
+        Some(run) if run.context == Context::Interrupt && run.kind != BodyKind::Sub => {
+            1 + units[1..]
+                .iter()
+                .take_while(|needs| body(needs).is_some_and(|b| b.context == Context::Interrupt && b.kind == BodyKind::Sub))
+                .count()
+        }
+        _ => 0,
+    }
+}
+
 /// Puts `units` in banks, sized as they are.
 fn fill(lir: &Lir, units: &[Needs], spread: bool) -> Result<Placement, Full> {
     let banks: Vec<Open> = if spread {
@@ -575,7 +597,23 @@ fn fill(lir: &Lir, units: &[Needs], spread: bool) -> Result<Placement, Full> {
         let mut order = runtime::PROGRAM_BANKS.iter();
         let mut done = Vec::new();
         let mut open = Open::new(*order.next().expect("banks"));
-        for needs in units {
+        for (k, needs) in units.iter().enumerate() {
+            // A task's `run` and the subs after it go in a bank of their own when they don't
+            // fit what is left of this one but fit a bank, so that its calls stay near.
+            let group = task_group(lir, &units[k..]);
+            if group > 0 && !open.units.is_empty() {
+                let fits = |mut bank: Open| {
+                    units[k..k + group].iter().all(|needs| {
+                        let fits = bank.fits(lir, needs);
+                        bank.add(lir, needs);
+                        fits
+                    })
+                };
+                if !fits(open.clone()) && fits(Open::new(open.bank)) {
+                    let bank = *order.next().ok_or(Full::Banks { unit: needs.unit })?;
+                    done.push(std::mem::replace(&mut open, Open::new(bank)));
+                }
+            }
             while !open.fits(lir, needs) {
                 let bank = *order.next().ok_or(Full::Banks { unit: needs.unit })?;
                 done.push(std::mem::replace(&mut open, Open::new(bank)));

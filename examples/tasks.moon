@@ -24,7 +24,7 @@
 // `@budget(8ms)` before `SAMPLE`'s `run` claims each run's WCET is at most 8 ms, and the build
 // fails (E1002) if it isn't. A run's WCET counts the runtime's calls too, at this program's sizes:
 // `TASKNEXT` putting the task back on its grid and `TASKDSRM` disarming it at 5 are most of
-// `SAMPLE`'s 623 mct, against the 682⅔ its budget allows. `moonshot report` lists each task's WCET.
+// `SAMPLE`'s 537 mct, against the 682⅔ its budget allows. `moonshot report` lists each task's WCET.
 //
 // `moonshot report examples/tasks.moon` shows the tasks' part of erasable on one line, since they
 // share one interrupt context: one workspace for the code they reach, whichever task reaches it,
@@ -39,12 +39,12 @@
 //     Returns: 1 state with exits; a `goto … then` saves only its site, 1 word
 //       wait:
 //         examples/tasks.moon:76:5 in main
-//     Erasable: 66 of 582 words, 101 before overlay (−35%): 19 in workspaces, 39 for the scheduler, 4 for vars and their working copies, 4 for tests
+//     Erasable: 68 of 582 words, 101 before overlay (−33%): 21 in workspaces, 39 for the scheduler, 4 for vars and their working copies, 4 for tests
 //       MAIN: 24 words: 9 in workspaces (states 9 of 15, subs 2 of 2), 15 for the scheduler, 0 for working copies
 //       DSKY: 17 words: 8 in workspaces (states 5 of 9, subs 7 of 22), 9 for the scheduler, 0 for working copies
-//       tasks (SAMPLE, MARK): 14 words: 2 in workspaces (runs 2 of 6), 11 for the scheduler, 1 for working copies
-//     Fixed: 632 of 27696 words of code, in 1 bank (05 632); 35 in bank 03 for the tables (94 left), 43 in bank 02 (24 left)
-//       bank 05: 632 of 1023: the fresh start 6, MAIN 264 (5 states, 1 sub), DSKY 246 (4 states, 7 subs), the tasks 86 (2 states), constants 16, CADRs 14
+//       tasks (SAMPLE, MARK): 16 words: 4 in workspaces (runs 4 of 6), 11 for the scheduler, 1 for working copies
+//     Fixed: 621 of 27696 words of code, in 1 bank (05 621); 35 in bank 03 for the tables (94 left), 43 in bank 02 (24 left)
+//       bank 05: 621 of 1023: the fresh start 6, MAIN 263 (5 states, 1 sub), DSKY 240 (4 states, 7 subs), the tasks 82 (2 states), constants 16, CADRs 14
 //
 // The examples test checks this report is still what the compiler says.
 

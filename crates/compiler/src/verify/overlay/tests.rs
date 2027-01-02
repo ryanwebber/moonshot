@@ -483,6 +483,7 @@ task TICK (every: 1cs) {
     sub run() {
         let t: int = 1;
         $tests::set_raw(slot: 1, value: t);
+        $tests::set_raw(slot: 2, value: t);
     }
 }
 

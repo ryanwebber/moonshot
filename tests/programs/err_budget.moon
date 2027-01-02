@@ -1,8 +1,8 @@
 // A state, a sub or a task's run over its budget. A task's run pays `TASKNEXT` and its end save,
 // so the error lists the runtime's calls.
-// expect-error: 13:9 error[E1002]: task TICK's run: WCET 306 mct, over its budget of 1ms (85⅓ mct) by 220⅔ mct
-// expect-error: 19:5 error[E1002]: sub add: WCET 33 mct, over its budget of 10mct by 23 mct
-// expect-error: 25:11 error[E1002]: job SLOW's state start, dispatched: WCET 423 mct, over its budget of 1ms (85⅓ mct) by 337⅔ mct
+// expect-error: 13:9 error[E1002]: task TICK's run: WCET 302 mct, over its budget of 1ms (85⅓ mct) by 216⅔ mct
+// expect-error: 19:5 error[E1002]: sub add: WCET 29 mct, over its budget of 10mct by 19 mct
+// expect-error: 25:11 error[E1002]: job SLOW's state start, dispatched: WCET 419 mct, over its budget of 1ms (85⅓ mct) by 333⅔ mct
 type Count = int in 0 .. 100;
 
 var runs: Count = 0;     // TICK's

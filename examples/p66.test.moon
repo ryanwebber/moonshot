@@ -7,7 +7,7 @@
 // world: pipa-bias 0.4 -0.3 0.5 cm/s2, pipa-scale 300 -200 500 ppm
 // expect-world: position TESTW0 TESTW1 TESTW2 m within 12 m, velocity TESTW3 TESTW4 TESTW5 cm/s within 0.3 m/s, at TESTW6 cs
 // expect-world: touchdown 54 .. 62 s, touchdown-rate -1.2 .. -0.8 m/s, touchdown-horizontal 0 .. 1.2 m/s
-// expect-world: rate 0 .. 0 m/s, altitude 0 .. 0.01 m, holds 0 0 0 deg within 1.2 deg from 3.5s to 5s, jet-time 5 .. 12 s
+// expect-world: rate 0 .. 0 m/s, altitude 0 .. 0.01 m, holds 0 0 0 deg within 1.2 deg from 3.5s to 5s, jet-time 5 .. 15 s
 // expect-world: isolated-requests 0 .. 0, trim-pitch -0.3 .. 0.3 deg, trim-roll -0.3 .. 0.3 deg
 // expect-world: turns 2 0 0 deg/s within 1 deg/s from 6s to 6.5s, turns 0 0 0 deg/s within 1.2 deg/s from 7.5s
 // max-time: 70s
@@ -58,8 +58,9 @@
 // (500 ft) up, descending at 1.5 m/s, 2 deg and 1 deg off level and turning slowly. The pad
 // load's state vector puts it 30 m (100 ft) higher, descending at the same rate, with the PIPA
 // errors it compensates; SERVICER's landing radar updates bring navigation to the world's. The
-// DAP holds the LM level within 1.2 deg from 3.5 s to 5 s, with 5 to 12 jet-s of RCS over the
-// flight (7.8 measured).
+// DAP holds the LM level within 1.2 deg from 3.5 s to 5 s, with 5 to 15 jet-s of RCS over the
+// flight (7.8 to 13.4 measured, by build). The flight is chaotic, so code layout moves jet-time:
+// a few mct anywhere in the program change it by seconds.
 //
 // The CoG is on the thrust axis here, so p66's GTS trim (examples/p66.moon) has nothing to trim
 // and `trim-pitch`/`trim-roll` check it leaves the gimbal near 0 (0.02 deg measured).

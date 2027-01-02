@@ -2438,7 +2438,7 @@ fn lir() {
                 CAF k0
                 TS JWORD(2)
                 TCF SWRETURN
-            i10: state DSKY.answer  // body56, row 2, frame: 4 words, every instruction once: 79 MCT
+            i10: state DSKY.answer  // body56, row 2, frame: 4 words, every instruction once: 71 MCT
               i10:
                 CCS NEWJOB
                 TC CHANG1
@@ -2461,8 +2461,6 @@ fn lir() {
               i10.bb2:
                 TC i12
                 CAE i12.rv
-                XCH i10.s1
-                CAE i10.s1
                 EXTEND BZF i10.bb4
                 TCF i10.bb5
               i10.bb3:
@@ -2477,8 +2475,6 @@ fn lir() {
               i10.bb6:
                 TC i13
                 CAE i13.rv
-                XCH i10.s2
-                CAE i10.s2
                 EXTEND BZF i10.bb8
                 TCF i10.bb9
               i10.bb7:
@@ -2514,13 +2510,11 @@ fn lir() {
                 CAF k7
                 TS JWORD(2)
                 TCF SWRETURN
-            i11: sub noun  // body57, row 2, frame: 3 words, every instruction once: 17 MCT
+            i11: sub noun  // body57, row 2, frame: 3 words, every instruction once: 13 MCT
               i11:
                 EXTEND QXCH i11.ra
                 TC i4
                 CAE i4.rv
-                XCH i11.s1
-                CAE i11.s1
                 XCH i11.rv
                 EXTEND QXCH i11.ra
                 RETURN
@@ -2994,8 +2988,6 @@ fn assembly() {
             		# $pinball::Key::Load => { if not load(number: request.number) { $dsky::oper_err(); } }
             L000000B	TC	F000000C
             		CAE	FRAMES +8D
-            		XCH	FRAMES +0
-            		CAE	FRAMES +0
             		EXTEND
             		BZF	L000000D
             		TCF	L000000E
@@ -3011,8 +3003,6 @@ fn assembly() {
             		# $pinball::Key::Extended => { if not verb(number: request.number) { $dsky::oper_err(); } }
             L000000F	TC	F000000D
             		CAE	FRAMES +8D
-            		XCH	FRAMES +1
-            		CAE	FRAMES +1
             		EXTEND
             		BZF	L0000011
             		TCF	L0000012
@@ -3121,8 +3111,6 @@ fn assembly() {
             		# return $dsky::standard(number: number);
             		TC	F0000004
             		CAE	FRAMES +3
-            		XCH	FRAMES +10D
-            		CAE	FRAMES +10D
             		XCH	FRAMES +9D
             		EXTEND
             		QXCH	FRAMES +8D

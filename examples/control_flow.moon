@@ -21,8 +21,8 @@
 //         state MAIN.start, dispatched         311 mct (3.64 ms)  dispatch 156 + 3 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29
 //       job DSKY
 //         state DSKY.start, dispatched        1079 mct (12.6 ms)  dispatch 156 + 16 + PINJKEY 700 + 48 + OWNWORD 21 + 2 + SAVE 54 + 11 + SWRETURN 42 + OWNWORD 29
-//         state DSKY.show, dispatched         3352 mct (39.3 ms)  dispatch 156 + 20 + PINSTD 164 + 53 + PINSHOW 2800 + 7 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29
-//         state DSKY.answer, dispatched        452 mct (5.30 ms)  dispatch 156 + 47 + OPERERR 90 + 7 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29
+//         state DSKY.show, dispatched         3348 mct (39.2 ms)  dispatch 156 + 20 + PINSTD 164 + 49 + PINSHOW 2800 + 7 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29
+//         state DSKY.answer, dispatched        448 mct (5.25 ms)  dispatch 156 + 43 + OPERERR 90 + 7 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29
 //         state change_program, dispatched     355 mct (4.16 ms)  dispatch 156 + 12 + OPERERR 90 + 5 + ENDOFJOB 92
 //       sub isqrt                             4326 mct (50.7 ms)  18 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 2 + CHKFAIL 60 + 17 + AGREE 20 + 26 + 16 × 251 + 14 + ALARM 49 + 9 (34 LIMIT, 34 CHKFAIL, 17 AGREE, 1 ALARM)
 //       sub newton_step                        222 mct (2.60 ms)  10 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 2 + CHKFAIL 60 + 17 + AGREE 20 + 18
@@ -32,7 +32,7 @@
 //       sub $dsky::oper_err                    104 mct (1.22 ms)  9 + OPERERR 90 + 5
 //       sub $pinball::next                     739 mct (8.66 ms)  13 + PINJKEY 700 + 26
 //       sub $pinball::show                    2820 mct (33.0 ms)  14 + PINSHOW 2800 + 6
-//       sub noun                               215 mct (2.52 ms)  17 + PINSTD 164 + 34
+//       sub noun                               211 mct (2.47 ms)  17 + PINSTD 164 + 30
 //       sub load                                12 mct (0.141 ms)  12
 //       sub verb                                12 mct (0.141 ms)  12
 //       longest inhibited                      160 mct (1.88 ms), in DSKY.start  1 + OWNWORD 21 + 2 + SAVE 54 + 11 + SWRETURN 42 + OWNWORD 29

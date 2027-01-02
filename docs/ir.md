@@ -882,7 +882,7 @@ recording the code.
 
 | Operation | `wrap` | fits (checked or `saturate`) | fails, `saturate` | fails, checked |
 |---|---|---|---|---|
-| `sp` `+` | 8 | 7 | 18 | 69 |
+| `sp` `+` | 4 | 7 | 18 | 69 |
 | `dp` `+` | 39 | 41 | 55 | 106 |
 | `/` (to `sp<B3>`) | — | 43 | 20 (by zero) | 71 (by zero), 120 (quotient) |
 | narrowing `as` | — | 11 | 22 | 73 |
@@ -896,8 +896,10 @@ The intrinsics, measured the same way: `clamp` on `int`s costs 18 MCT when the v
 its ends, 20 below and 23 above. A `check` that holds costs 9, one that fails 58 (with
 `CHKFAIL`), and an `alarm` 40.
 
-A checked `sp` sum is a cycle cheaper than a wrapping one: `TS` stores and tests at once, while
-`ADS` needs the other operand in the destination first.
+A wrapping `sp` sum is `CAE`, `ADS`: `ADS` needs the other operand in the destination first, and
+here `b` is dead after the sum, so the LIR peephole (`lir::peephole`) stores `b`'s constant
+straight into `r` and the copy goes. Without that it costs 8, a cycle more than the checked sum,
+whose `TS` stores and tests at once.
 
 There's no register allocation (architecture.md section 7). The accumulator holds one value
 between two instructions, and never across a statement or a block boundary. Constants are read

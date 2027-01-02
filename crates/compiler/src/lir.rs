@@ -24,6 +24,7 @@ use crate::{
 };
 
 pub mod flow;
+pub mod peephole;
 
 define_id!(pub struct ConstId, "k");
 // An instance is a body's code for one context: a sub called from a job and from a task has two,
@@ -1099,7 +1100,7 @@ impl Frame {
 
 /// A word of a body's frame, its static workspace in erasable memory: `word` words into `slot`.
 /// An instruction on two words names the first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SlotRef {
     pub instance: InstanceId,
     pub slot: FrameSlot,
