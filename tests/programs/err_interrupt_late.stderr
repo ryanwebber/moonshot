@@ -1,4 +1,4 @@
-error[E1011]: T4RUPT can be taken up to 131.2 ms after its request, over its `late:` of 12 cs by 11.2 ms
+error[E1011]: T4RUPT can be taken up to 131.4 ms after its request, over its `late:` of 12 cs by 11.4 ms
  --> tests/programs/err_interrupt_late.moon:5:1
   |
 5 | task LONG (every: 100cs) {

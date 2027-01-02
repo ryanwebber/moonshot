@@ -2645,7 +2645,8 @@ fn assembly() {
             		DEC	1		# ROW 2: CONTINUE
             TASKTAB		EQUALS
             TASKPOL		EQUALS
-            T5ROW		DEC	0
+            T5ROW		DEC	1
+            T5LAST		DEC	-1
             T5SET		OCT	37766		# 10 CS
             PROGNUM		DEC	0		# PROGRAM ROW 0: P00
             PROGBIT		OCT	00000		# PROGRAM ROW 0: P00

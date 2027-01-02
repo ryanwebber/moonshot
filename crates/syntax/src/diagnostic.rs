@@ -301,7 +301,8 @@ codes! {
     /// An interpretive region that pushes more than the 34 words of push-down list the
     /// interpreter leaves in a job's work area.
     PushDownTooDeep = "E0923",
-    /// A task on `Timer::T5` with no `every`, or one over 10 cs, or a second one.
+    /// A task on `Timer::T5` with no `every`, or one over 10 cs, or one whose `every` isn't the
+    /// first T5 task's, or more of them than that `every` has centiseconds.
     T5Task = "E0924",
 
     // Timing: budgets, periods, deadlines and load (semantics 12.2).

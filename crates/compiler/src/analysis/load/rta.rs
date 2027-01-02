@@ -16,9 +16,9 @@
 //!   re-armed only by a sleep after it fires, so where every sleep it has is a `wait(for:)` of at
 //!   least 2 cs its wakes are at most `1 + (w + I_busy) / (least - 1 cs)`, whatever its starts.
 //!
-//! The T5 task is above every interrupt but T6RUPT's stub, and handlers don't nest: it waits for
-//! one of the blocking stretch, T4RUPT or a T3 batch, then the stub, its own run and T5RUPT's, and
-//! the counters.
+//! A T5 task is above every interrupt but T6RUPT's stub, and handlers don't nest: it waits for
+//! one of the blocking stretch, T4RUPT, a T3 batch or another T5 task's run, then the stub, its
+//! own run and T5RUPT's, and the counters.
 //!
 //! Interrupts-off stretches block everything: the longest one of the job code's, and the
 //! runtime's dispatch, idle loop and select steps (each row of a walk is its own). A stretch that
@@ -136,6 +136,23 @@ pub struct Responses {
     pub alarms: super::Alarms,
 }
 
+/// T5RUPT's round (`Check::t5rupt`): its runs each `every` centiseconds, at least `gap` apart,
+/// each `cost` mct besides its task's code.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct T5Round {
+    pub every: u64,
+    pub runs: u64,
+    pub gap: u64,
+    pub cost: u64,
+}
+
+impl T5Round {
+    /// Its runs in a window of `w` thirds: no more than one a gap, nor `runs` each `every`.
+    pub fn passes(self, w: u64) -> u64 {
+        w.div_ceil(self.gap * CS).min(self.runs * w.div_ceil(self.every * CS))
+    }
+}
+
 /// One response to solve: its root, release and limit.
 struct Item {
     root: usize,
@@ -207,7 +224,7 @@ impl Check<'_> {
         // dispatch apart.
         let words = SELSTEP_WORD * u64::try_from(self.lir.select_words()).expect("words fit");
         let rows = u64::try_from(self.lir.listed_rows().max(1)).expect("rows fit");
-        let step = (self.timing.walk.get() - self.timing.t5_step.get()).saturating_sub(words) / rows;
+        let step = (self.timing.walk.get() - self.t5_steps()).saturating_sub(words) / rows;
         let blocking = self
             .timing
             .stretches
@@ -551,13 +568,15 @@ impl Check<'_> {
         w: u64,
     ) -> Option<u64> {
         let mut sum = self.due_work(interface, state, roots, except, w)? + self.t4rupt_in(interface, w);
-        let (every, cost) = self.t5rupt(interface);
-        let passes = w.div_ceil(every * CS);
-        sum += passes * 3 * cost;
-        // T5RUPT's step of the T5 task's row, once a select: at most one a run, and one for each
-        // select that can leave it, a task's in the window or the one before it. A job's select
-        // in the window is its walk, which holds the step (wcet::Timing::t5_step).
+        let round = self.t5rupt(interface);
+        let passes = round.passes(w);
+        sum += passes * 3 * round.cost;
+        // T5RUPT's step of a T5 task's row, once a select for each listed one: at most one a run,
+        // and those of each select that can leave them, a task's in the window or the one before
+        // it. A job's select in the window is its walk, which holds the steps
+        // (wcet::Timing::t5_step).
         let step = self.timing.t5_step.get();
+        let rows = u64::try_from(self.lir.listed_t5()).expect("rows fit");
         if step > 0 {
             let nj = self.lir.jobs.len();
             let mut selects = 1;
@@ -567,7 +586,7 @@ impl Check<'_> {
                     selects += self.runs_in(t, w, state)?;
                 }
             }
-            sum += passes.min(selects) * 3 * step;
+            sum += passes.min(selects * rows) * 3 * step;
         }
         sum += self.downrupt_in(interface, w);
         sum += 3 * self.timing.at(&interface.handler(Rupt::Stub).cost).get();
@@ -624,23 +643,46 @@ impl Check<'_> {
         Some(sum)
     }
 
-    /// T5RUPT's period, in centiseconds, and its run, in mct: with the T5 task, armed or not, its
-    /// `every` and its `task` run, less the task's code; with none, 10 cs and its `cost`.
-    pub(super) fn t5rupt(&self, interface: &Interface) -> (u64, u64) {
+    /// T5RUPT's round: with T5 tasks, armed or not, their `every`, a run for each in it, the
+    /// least wait between two runs ([`crate::lir::Lir::t5_round`]), and a run's cost, its `task`
+    /// less the task's code; with none, one run each 10 cs at its `cost`.
+    pub(super) fn t5rupt(&self, interface: &Interface) -> T5Round {
         let h = interface.handler(Rupt::T5);
-        match self.lir.tasks.iter().find(|t| t.timer == Timer::T5) {
-            Some(t) => (
-                u64::from(t.every.expect("a T5 task has an `every` (E0924)")),
-                self.timing.at(interface.t5_task()).get(),
-            ),
-            None => (h.every.expect("T5RUPT always comes"), self.timing.at(&h.cost).get()),
+        let round = self.lir.t5_round();
+        match round.iter().min() {
+            Some(&gap) => T5Round {
+                every: round.iter().map(|&cs| u64::from(cs)).sum(),
+                runs: u64::try_from(round.len()).expect("runs fit"),
+                gap: u64::from(gap),
+                cost: self.timing.at(interface.t5_task()).get(),
+            },
+            None => {
+                let every = h.every.expect("T5RUPT always comes");
+                T5Round {
+                    every,
+                    runs: 1,
+                    gap: every,
+                    cost: self.timing.at(&h.cost).get(),
+                }
+            }
         }
     }
 
-    /// T5RUPT's dearest run with the T5 task, less the task's code, in thirds: its `task`, with
+    /// T5RUPT's dearest run with a T5 task, less the task's code, in thirds: its `task`, with
     /// the step a select can leave it ([`Self::t5rupt`] and `wcet::Timing::t5_step`).
     pub(super) fn t5_run(&self, interface: &Interface) -> u64 {
-        3 * (self.t5rupt(interface).1 + self.timing.t5_step.get())
+        3 * (self.t5rupt(interface).cost + self.timing.t5_step.get())
+    }
+
+    /// T5 task `t`'s longest T5RUPT run, in thirds: its own code and T5RUPT's.
+    pub(super) fn t5_task_run(&self, interface: &Interface, state: &State, t: usize) -> u64 {
+        self.task_run(t, state.steps[t]) + self.t5_run(interface)
+    }
+
+    /// The steps T5RUPT can take after one select, in mct: one for each T5 row some program lists
+    /// (`wcet::Timing::t5_step`), each in its own run.
+    pub(super) fn t5_steps(&self) -> u64 {
+        self.timing.t5_step.get() * u64::try_from(self.lir.listed_t5()).expect("rows fit")
     }
 
     /// What a run of task `t` costs besides its own code, in mct: T3RUPT's and its due entry's. A
@@ -782,10 +824,10 @@ impl Check<'_> {
         })
     }
 
-    /// The T5 task's response: T5RUPT is above every interrupt the runtime takes but T6RUPT's
+    /// A T5 task's response: T5RUPT is above every interrupt the runtime takes but T6RUPT's
     /// stub, and handlers don't nest, so it waits for one thing at most besides the stub: an
-    /// interrupts-off stretch (a select's step among them) or another handler's run, T4RUPT's or
-    /// a T3RUPT batch of the sets it's in. Then its own T5RUPT run, and the counters throughout.
+    /// interrupts-off stretch (a select's step among them) or another handler's run, T4RUPT's, a
+    /// T3RUPT batch of the sets it's in, or T5RUPT's with another T5 task. Then its own T5RUPT run, and the counters throughout.
     fn t5_response(
         &self,
         interface: &Interface,
@@ -801,8 +843,17 @@ impl Check<'_> {
         };
         let t4 = 3 * self.timing.at(&interface.handler(Rupt::T4).cost).get();
         let stub = 3 * self.timing.at(&interface.handler(Rupt::Stub).cost).get();
-        let own = self.task_run(t, state.steps[t]) + self.t5_run(interface);
-        let wait = blocking.max(t4).max(batch) + stub + own;
+        let own = self.t5_task_run(interface, state, t);
+        // Another T5 task's run, which a late one of them can still hold when this one's is due.
+        let other = self
+            .lir
+            .t5_tasks()
+            .into_iter()
+            .filter(|&u| u != t)
+            .map(|u| self.t5_task_run(interface, state, u))
+            .max()
+            .unwrap_or(0);
+        let wait = blocking.max(t4).max(batch).max(other) + stub + own;
         solve(start, limit, |w| {
             Some(wait + self.downrupt_in(interface, w) + counters_in(interface, w) + (background * w).div_ceil(100))
         })

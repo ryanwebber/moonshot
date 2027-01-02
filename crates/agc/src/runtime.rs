@@ -483,7 +483,7 @@ pub const FAILREG: &str = Symbol::Failreg.name();
 /// word is the runtime's `LST1` (docs/runtime.md section 2). yaYUL doesn't stop a program running
 /// past it: it warns, and puts every word past 01377 at 01377. The harness checks `END-UE` in the
 /// assembled runtime is the start here.
-pub const PROGRAM_ERASABLE: std::ops::Range<u16> = 0o270..0o1400;
+pub const PROGRAM_ERASABLE: std::ops::Range<u16> = 0o271..0o1400;
 
 /// The switched erasable banks a program's workspaces can go in (proposal memory, 4.6): each
 /// bank, the yaYUL address of the first of its words the program has, and how many it has. That
@@ -512,12 +512,12 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// usage table counts them (not the bugger word after a bank's last): it fills each from the
 /// bank's start. Every program test checks a compiled program's banks against the table, these
 /// included.
-pub const RUNTIME_FIXED: [u32; 5] = [1002, 878, 960, 906, 1022];
+pub const RUNTIME_FIXED: [u32; 5] = [1002, 895, 960, 906, 1022];
 
 /// The runtime's banks that need the superbank bit, and the words of each it takes: pinball's
 /// (runtime/pinball/pinball.agc), 40 and 41, and 42, the job-context code reached by `SUPCALL`
 /// and `JOBPARK` (the dispatch, the landing radar's requests). They are in no program's banks.
-pub const SUPER_FIXED: [(u8, u32); 3] = [(0o40, 1019), (0o41, 406), (0o42, 158)];
+pub const SUPER_FIXED: [(u8, u32); 3] = [(0o40, 1019), (0o41, 406), (0o42, 165)];
 
 /// The words of fixed bank `bank` the runtime takes: [`RUNTIME_FIXED`] for 00 to 04,
 /// [`SUPER_FIXED`] for its superbank banks.

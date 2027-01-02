@@ -532,6 +532,37 @@ impl Lir {
         }
     }
 
+    /// The T5 tasks, by index into [`Lir::tasks`], in the order T5RUPT runs them: the last
+    /// rows, in row order (runtime/adapted/t5disp.agc).
+    #[must_use]
+    pub fn t5_tasks(&self) -> Vec<usize> {
+        (0..self.tasks.len())
+            .filter(|&t| self.tasks[t].timer == hir::Timer::T5)
+            .collect()
+    }
+
+    /// T5RUPT's round, in centiseconds: the wait after each T5 task's run to the next one's, in
+    /// the order [`Lir::t5_tasks`] runs them. The tasks share one `every` (E0924), and it's
+    /// spread over them as evenly as whole centiseconds go, so each comes once each `every`.
+    /// Empty with no T5 task.
+    #[must_use]
+    pub fn t5_round(&self) -> Vec<u32> {
+        let t5 = self.t5_tasks();
+        let Some(&first) = t5.first() else { return Vec::new() };
+        let every = self.tasks[first].every.expect("a T5 task has an `every` (E0924)");
+        let n = u32::try_from(t5.len()).expect("fewer than 2^15 tasks");
+        (0..n).map(|i| (i + 1) * every / n - i * every / n).collect()
+    }
+
+    /// The T5 tasks some program lists: the rows a select can leave T5RUPT to step.
+    #[must_use]
+    pub fn listed_t5(&self) -> usize {
+        self.t5_tasks()
+            .into_iter()
+            .filter(|&t| self.programs.iter().any(|p| p.tasks.contains(&self.tasks[t].row)))
+            .count()
+    }
+
     /// The rows some program lists (`SELALL`, runtime/sched/select.agc): the rows a select's
     /// walk steps. A row in no program has no bits, so no select touches it.
     #[must_use]

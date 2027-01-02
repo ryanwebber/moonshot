@@ -102,7 +102,7 @@ has at most 511 restart points, a bank's worth of 2CADRs (E0817). Bank 03 is the
   its first 35 (section 6).
 
 The rest is the program's. Program erasable starts at `SETLOC END-UE` and ends below `LST1` at
-01400: 584 words (`agc::runtime::PROGRAM_ERASABLE`, which a harness test keeps equal to `END-UE`).
+01400: 583 words (`agc::runtime::PROGRAM_ERASABLE`, which a harness test keeps equal to `END-UE`).
 The compiler allocates the test words, each job's words (resume word, save word, count and slot)
 and every workspace there, and `moonshot report` counts them. A program that needs more is E0818:
 yaYUL only warns about it and puts every word past 01377 at 01377, so nothing else would catch
@@ -149,7 +149,7 @@ and then defines:
 | `RDYW` | A word of unswitched erasable: the ready word, a row's `RDYMASK` bit set while its resume word isn't 0 and its wake entry isn't armed (section 7). |
 | `SELTODO`, `SELSTOP` | `NSELW` words each of unswitched erasable: the rows a select has still to step, and those to stop first, because a select since their last step didn't list them (section 7). |
 | `TASKPER` | In fixed-fixed: a word a task row, 1 for a periodic task and 0 for a one-shot one: a select arms a periodic task it lists at now, and leaves a one-shot one for its arm. With no tasks, a bare `TASKPER EQUALS`. |
-| `EXIT` | Where the run ends, with no job ready, the timer list empty and the T5 task, if any, disarmed. The harness stops there. The rope goes on to P00, as Luminary's `GOTOPOOH` does: `EXIT` selects row 0 (unless P00 is selected already), so PROG shows 00, and goes back to the idle loop through `CHANJOB`, where the DSKY job still takes keys; the idle loop comes back to `EXIT` each time round. In fixed-fixed: the idle loop ends with `TCF EXIT`, and so does compiled code from any bank. |
+| `EXIT` | Where the run ends, with no job ready, the timer list empty and every T5 task disarmed. The harness stops there. The rope goes on to P00, as Luminary's `GOTOPOOH` does: `EXIT` selects row 0 (unless P00 is selected already), so PROG shows 00, and goes back to the idle loop through `CHANJOB`, where the DSKY job still takes keys; the idle loop comes back to `EXIT` each time round. In fixed-fixed: the idle loop ends with `TCF EXIT`, and so does compiled code from any bank. |
 
 The tables but the resume tables must be in fixed-fixed because the dispatch and the restart path
 read them with `INDEX` from banks 02, 03 and 01.

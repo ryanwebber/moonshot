@@ -451,13 +451,13 @@ extern interrupt T4RUPT {
     cost: 263mct, every: 2cs, pass: 69mct, send: 164mct, tick: 12cs, late: 12cs,
 }
 
-// T5DISP (adapted/t5disp.agc) sets TIME5 on every run: to the T5 task's `every`, or 100 ms with
+// T5DISP (adapted/t5disp.agc) sets TIME5 on every run: to the wait to the round's next T5 task, or 100 ms with
 // none. `cost` is a run with no T5 task; `task` one with it, armed or not, less the task's own code;
 // `step` what a run adds when a select left the task's row to step (STCATCH), at its dearest a
 // disarm then an arm (costs.rs). A select leaves one step, which this run or CHANJOB's walk takes,
 // so the load check charges `step` with each select's walk, not each run.
 extern interrupt T5RUPT {
-    cost: 54mct, every: 10cs, task: 202mct, step: 266mct,
+    cost: 57mct, every: 10cs, task: 215mct, step: 266mct,
 }
 
 // DOWNRUPT sends the downlist, a word pair each 20 ms (downlink.agc): at most 43 mct, DODOWNTM to

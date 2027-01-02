@@ -270,11 +270,11 @@ pub fn check(hir: &Hir, mir: &Mir, facts: &Facts, roots: &Roots, lir: &Lir, timi
     }
 }
 
-/// The share of the interrupts that always come, T5RUPT's at its period and run `t5`, and of the
+/// The share of the interrupts that always come, T5RUPT's at its round `t5`, and of the
 /// counters.
 #[expect(clippy::cast_precision_loss, reason = "a period is far below 2^52 cs")]
-fn interrupts(interface: &Interface, (every, cost): (u64, u64)) -> f64 {
-    let mut share = thirds(cost) / (every as f64 * CS);
+fn interrupts(interface: &Interface, t5: rta::T5Round) -> f64 {
+    let mut share = thirds(t5.runs * t5.cost) / (t5.every as f64 * CS);
     for rupt in Rupt::ALL.into_iter().filter(|&r| r != Rupt::T5) {
         let handler = interface.handler(rupt);
         if let Some(every) = handler.every {

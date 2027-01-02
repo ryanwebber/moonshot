@@ -237,53 +237,73 @@ pub fn check(hir: &mut Hir, interner: &Interner, types: &mut Types, diagnostics:
 }
 
 /// Reports each task on `Timer::T5` that T5RUPT can't run (E0924): one with no `every`, one whose
-/// `every` is over [`Timer::T5_EVERY`], and each after the first, since T5RUPT has one period and
-/// the runtime one T5 task (runtime/adapted/t5disp.agc).
+/// `every` is over [`Timer::T5_EVERY`], one whose `every` isn't the first T5 task's, since T5RUPT
+/// runs them in turn in one round, and one past a centisecond a task in that round
+/// (runtime/adapted/t5disp.agc).
 fn t5_tasks(hir: &Hir, interner: &Interner, diagnostics: &mut Diagnostics) {
-    let mut first: Option<&crate::hir::Task> = None;
+    let mut first: Option<(&crate::hir::Task, i32)> = None;
+    let mut count = 0;
     for task in hir.tasks.iter().filter(|task| task.timer() == Timer::T5) {
         let name = interner.get(task.name);
         let at = task.timer.as_ref().expect("a T5 task's header names its timer").value.span;
-        if let Some(first) = first {
-            let first_at = first.timer.as_ref().expect("a T5 task's header names its timer").value.span;
+        let Some(every) = &task.every else {
+            diagnostics.emit(
+                Diagnostic::error(Code::T5Task, format!("`{name}` is on T5 with no `every`"), at, "on T5")
+                    .with_note("T5RUPT runs its tasks every period, so a T5 task is periodic")
+                    .with_help(format!("give it an `every` of at most {}cs", Timer::T5_EVERY)),
+            );
+            continue;
+        };
+        let ExprKind::Num(cs) = every.value.kind else { continue };
+        let cs = cs.units();
+        if cs > Timer::T5_EVERY {
             diagnostics.emit(
                 Diagnostic::error(
                     Code::T5Task,
-                    format!("`{name}` is a second task on T5"),
-                    at,
-                    "a second T5 task",
+                    format!("`{name}` is on T5 every {cs}cs, over T5's {}cs", Timer::T5_EVERY),
+                    every.value.span,
+                    "too long for T5",
                 )
-                .with_secondary(first_at, format!("`{}` is on T5 already", interner.get(first.name)))
-                .with_note("T5RUPT runs one task, every its period")
-                .with_help("put one of them on `Timer::T3`, or do both tasks' work in one"),
+                .with_secondary(at, "on T5")
+                .with_note("T5RUPT comes at least every 100 ms, which the Rupt Lock check counts on")
+                .with_help("put it on `Timer::T3`, or shorten its `every`"),
             );
             continue;
         }
-        first = Some(task);
-        match &task.every {
-            None => {
-                diagnostics.emit(
-                    Diagnostic::error(Code::T5Task, format!("`{name}` is on T5 with no `every`"), at, "on T5")
-                        .with_note("T5RUPT runs its task every period, so a T5 task is periodic")
-                        .with_help(format!("give it an `every` of at most {}cs", Timer::T5_EVERY)),
-                );
-            }
-            Some(every) => {
-                let ExprKind::Num(cs) = every.value.kind else { continue };
-                if cs.units() > Timer::T5_EVERY {
-                    diagnostics.emit(
-                        Diagnostic::error(
-                            Code::T5Task,
-                            format!("`{name}` is on T5 every {}cs, over T5's {}cs", cs.units(), Timer::T5_EVERY),
-                            every.value.span,
-                            "too long for T5",
-                        )
-                        .with_secondary(at, "on T5")
-                        .with_note("T5RUPT comes at least every 100 ms, which the Rupt Lock check counts on")
-                        .with_help("put it on `Timer::T3`, or shorten its `every`"),
-                    );
-                }
-            }
+        let Some((first, round)) = first else {
+            first = Some((task, cs));
+            count = 1;
+            continue;
+        };
+        let first_name = interner.get(first.name);
+        let first_at = first.every.as_ref().expect("the first T5 task has an `every`").value.span;
+        if cs != round {
+            diagnostics.emit(
+                Diagnostic::error(
+                    Code::T5Task,
+                    format!("`{name}` is on T5 every {cs}cs, but `{first_name}` every {round}cs"),
+                    every.value.span,
+                    "another period",
+                )
+                .with_secondary(first_at, format!("`{first_name}` is on T5 every {round}cs"))
+                .with_note("T5RUPT runs its tasks in turn, one a run, in one round each `every`")
+                .with_help(format!("give it `every: {round}cs`, or put it on `Timer::T3`")),
+            );
+            continue;
+        }
+        count += 1;
+        if count > round {
+            diagnostics.emit(
+                Diagnostic::error(
+                    Code::T5Task,
+                    format!("`{name}` is task {count} on T5, over one a centisecond of its {round}cs"),
+                    at,
+                    "one too many for T5",
+                )
+                .with_secondary(first_at, format!("the round is `{first_name}`'s {round}cs"))
+                .with_note("T5RUPT runs its tasks in turn, a centisecond apart at least: TIME5 counts whole centiseconds")
+                .with_help("do two of the tasks' work in one"),
+            );
         }
     }
 }

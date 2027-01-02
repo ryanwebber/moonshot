@@ -136,7 +136,8 @@ impl Output {
 pub struct Roots {
     /// `MAIN`, then the other jobs in the order they're declared: job `i` has row `i + 1`.
     pub jobs: Vec<JobId>,
-    /// The tasks in the order they're declared: task `i` has row `i + 1` of the task table.
+    /// The tasks in the order they're declared, the T5 tasks last: task `i` has row `i + 1` of the
+    /// task table.
     pub tasks: Vec<TaskId>,
     /// `P00`, then the other programs code names, or a named program names as its `abort`, in
     /// the order they're declared: program `i` has row `i` of the program table.
@@ -492,7 +493,8 @@ impl Roots {
                 Root::Job(_) => None,
             })
             .collect();
-        tasks.sort();
+        // The T5 tasks last, for T5RUPT's round (runtime/adapted/t5disp.agc).
+        tasks.sort_by_key(|&t| (mir.tasks[t].timer == crate::hir::Timer::T5, t));
         let job_index: HashMap<JobId, usize> = jobs.iter().enumerate().map(|(i, &j)| (j, i)).collect();
         let task_index: HashMap<TaskId, usize> = tasks.iter().enumerate().map(|(i, &t)| (t, i)).collect();
         let named = |rs: &[&Reach]| Reached {

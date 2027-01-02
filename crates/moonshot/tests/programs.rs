@@ -362,7 +362,7 @@ fn overlay_case_fails(mutation: Mutation, file: &str, fails: &[&str]) -> bool {
 fn the_overlay_s_task_over_job_rule_fails_a_program_broken() {
     // SAMPLE's temporaries and MAIN's share words: MAIN's writes overflow SAMPLE's sums (alarm
     // 3001), and its count never gets to the 18 that `check` waits for, or a sum reads what
-    // SAMPLE's temporaries left (-1 or 8 where 0 is expected). Where the restarts land moves with every cycle the
+    // SAMPLE's temporaries left (-1, 3 or 8 where 0 is expected). Where the restarts land moves with every cycle the
     // interrupts and the restart path take, and some timings leave MAIN short of EXIT instead, or
     // have every `mix` read its clobbered sum as no sample taken, so `spin` fails with code 1.
     overlay_case_fails(
@@ -372,6 +372,7 @@ fn the_overlay_s_task_over_job_rule_fails_a_program_broken() {
             "TESTW1 = 0 (octal 00000), expected 18",
             "TESTW0 = -1 (octal 77776), expected 0",
             "TESTW0 = 8 (octal 00010), expected 0",
+            "TESTW0 = 3 (octal 00003), expected 0",
             "didn't reach EXIT",
             "goto $tests::fail(code: 1)",
         ],

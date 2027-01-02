@@ -9,7 +9,7 @@ use syntax::{SourceMap, Span, index::Idx};
 use crate::{
     analysis::wcet::{At, MarkId, Timing},
     banks::{Bank, Placement, Unit},
-    hir::{Downlisted, GlobalId, Timer},
+    hir::{Downlisted, GlobalId},
     interface::{Fill, interface},
     layout::{FRAMES, Layout, TASK_WORDS, pool_label, pool_label_of},
     lir::{
@@ -279,18 +279,32 @@ pub fn emit(
         line(&mut task_tables, Some("TASKTAB"), "EQUALS");
         line(&mut task_tables, Some("TASKPOL"), "EQUALS");
     }
-    // The T5 task's row, 0 for none, and what T5DISP sets TIME5 to each run: its `every`
-    // before TIME5 overflows, or 100 ms with none.
-    let t5 = lir.tasks.iter().find(|t| t.timer == Timer::T5);
-    let (row, every) = t5.map_or((0, 10), |t| {
-        (t.row.number(), t.every.expect("a T5 task has an `every` (E0924)"))
-    });
-    line(&mut task_tables, Some("T5ROW"), &format!("DEC\t{row}"));
+    // T5RUPT's round (runtime/adapted/t5disp.agc): the first T5 task's row, past every row with
+    // none; the slots less one, -1 with none; and by slot, from the last run's, what T5DISP sets
+    // TIME5 to, the wait to the next slot before TIME5 overflows, or 100 ms with none.
+    let t5 = lir.t5_tasks();
+    let round = lir.t5_round();
+    let first = t5
+        .first()
+        .map_or(lir.tasks.len() + 1, |&t| usize::from(lir.tasks[t].row.number()));
+    line(&mut task_tables, Some("T5ROW"), &format!("DEC\t{first}"));
     line(
         &mut task_tables,
-        Some("T5SET"),
-        &format!("OCT\t{:05o}\t\t# {every} CS", 0o40000 - every),
+        Some("T5LAST"),
+        &format!("DEC\t{}", i64::try_from(round.len()).expect("few tasks") - 1),
     );
+    let sets = if round.is_empty() {
+        vec![10]
+    } else {
+        round.iter().rev().copied().collect()
+    };
+    for (k, cs) in sets.iter().enumerate() {
+        line(
+            &mut task_tables,
+            (k == 0).then_some("T5SET"),
+            &format!("OCT\t{:05o}\t\t# {cs} CS", 0o40000 - cs),
+        );
+    }
     job_tables.push_str(&task_tables);
     program_tables(&mut job_tables, lir, interner);
     downlist_stubs(&mut job_tables, &lir.downlist);

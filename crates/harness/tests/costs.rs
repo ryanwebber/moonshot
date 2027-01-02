@@ -2358,23 +2358,29 @@ fn program(size: Size) -> (String, Vec<Span>) {
     }
     // The T5 task's row, in the interpreting sizes, past the others so that no scenario of theirs
     // meets it: T5RUPT runs it while its entry is armed.
-    let t5 = if size.interpreting { tasks + 1 } else { 0 };
-    if t5 > 0 {
+    // With none, T5ROW is past every row and T5LAST -1 (emit.rs).
+    let last = if size.interpreting { 0 } else { -1 };
+    if size.interpreting {
         writeln!(tables, "\t\t2CADR\tT5TASK\n\t\tADRES\tTSKT5").unwrap();
     }
     column(&mut tables, "TASKPOL", tasks, "DEC\t1");
-    writeln!(tables, "T5ROW\t\tDEC\t{t5}\nT5SET\t\tOCT\t37766").unwrap();
+    writeln!(
+        tables,
+        "T5ROW\t\tDEC\t{}\nT5LAST\t\tDEC\t{last}\nT5SET\t\tOCT\t37766",
+        tasks + 1
+    )
+    .unwrap();
     // P00, P01 with every task and P02 with every job.
     tables.push_str("PROGNUM\t\tDEC\t0\n\t\tDEC\t1\n\t\tDEC\t2\n");
     tables.push_str("PROGBIT\t\tOCT\t0\n\t\tOCT\t1\n\t\tOCT\t2\n");
     tables.push_str("PROGABT\t\tDEC\t0\n\t\tDEC\t0\n\t\tDEC\t0\n");
     column(&mut tables, "JOBPRGS", jobs, "OCT\t2");
     column(&mut tables, "TASKPRGS", tasks, "OCT\t1");
-    if t5 > 0 {
+    if size.interpreting {
         tables.push_str("\t\tOCT\t1\n"); // The T5 task's row, in P01 too.
     }
     column(&mut tables, "TASKPER", tasks, "DEC\t1");
-    if t5 > 0 {
+    if size.interpreting {
         tables.push_str("\t\tDEC\t1\n");
     }
     // The select's masks: row R in word R / 14 at BIT(14 - R MOD 14), the jobs' rows first.

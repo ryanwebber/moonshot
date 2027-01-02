@@ -1,6 +1,6 @@
 // A program whose worst case is over its load limit doesn't compile, and the error says by how
 // much. POLL wakes every 1 cs and runs a long body each time.
-// expect-error: 15:1 error[E1006]: program P1's load is 262.8%, over its load_limit of 80% by 182.8%
+// expect-error: 15:1 error[E1006]: program P1's load is 262.9%, over its load_limit of 80% by 182.9%
 type Count = int in 0 .. 100;
 
 job POLL(priority: 12) {

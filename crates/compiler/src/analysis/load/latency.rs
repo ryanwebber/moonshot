@@ -10,9 +10,8 @@
 //! be both, so it's taken both ways. No job runs while the request waits, since it is taken
 //! whenever interrupts come on: so each job wakes at most once in it, as in a T3RUPT batch.
 //!
-//! The T5 task runs in T5RUPT, so its whole run holds every other interrupt off: descent's DAP,
-//! about 3900 mct in its spread-banks build, is what makes its T3RUPT up to 27 ms late and its
-//! T4RUPT up to 4 cs late, as yaAGC shows.
+//! A T5 task runs in T5RUPT, so its whole run holds every other interrupt off: that's why
+//! descent's DAP is a round of short T5 tasks, not one (semantics 8.2).
 //!
 //! A handler's `late:` (runtime/interface.moon) is the most the runtime lets it be late: past it,
 //! E1011. DOWNRUPT has none: it comes every 20 ms whatever the program does, and a request still
@@ -22,7 +21,6 @@
 use super::alarms::{at_background, ms};
 use super::rta::{State, counters_in, solve};
 use super::{Bound, Check, Interface, Rupt};
-use crate::hir::Timer;
 use syntax::{Code, Diagnostic};
 
 /// Thirds of an MCT in a centisecond.
@@ -59,9 +57,22 @@ impl Check<'_> {
     ) -> Vec<Latency> {
         let run = |r: Rupt| at_background(3 * self.timing.at(&interface.handler(r).cost).get(), background);
         let (t4, down, stub) = (run(Rupt::T4), run(Rupt::Down), run(Rupt::Stub));
-        let t5 = self.t5_body(interface, state, background);
-        let every5 = self.t5rupt(interface).0 * CS;
-        let t5_task = (0..self.lir.tasks.len()).find(|&t| self.lir.tasks[t].timer == Timer::T5);
+        // T5RUPT's runs: each T5 task's, or with none its own, each `every`.
+        let runs5 = self.t5_bodies(interface, state, background);
+        let round5 = self.t5rupt(interface);
+        // The T5 runs in a window: `passes` of them, the dearest first, the whole round as many
+        // times as it fits.
+        let mut dearest: Vec<u64> = runs5.iter().map(|&(_, b)| b.unwrap_or(0)).collect();
+        dearest.sort_unstable_by(|a, b| b.cmp(a));
+        let round_sum: u64 = dearest.iter().sum();
+        let t5_in = |n: u64| {
+            let k = round5.passes(n);
+            let len = dearest.len() as u64;
+            k / len * round_sum + dearest.iter().take(usize::try_from(k % len).expect("fits")).sum::<u64>()
+        };
+        let longest5 = runs5.iter().copied().max_by_key(|&(t, b)| (b, t.map(std::cmp::Reverse)));
+        let (t5_task, t5) = longest5.map_or((None, None), |(t, b)| (t, b));
+        let t5 = if runs5.iter().any(|(_, b)| b.is_none()) { None } else { t5 };
         let rank = |r: Rupt| ORDER.iter().position(|&x| x == r).expect("in ORDER");
         let mut out = Vec::new();
         for rupt in ORDER {
@@ -85,12 +96,12 @@ impl Check<'_> {
                     }
                 }
                 let bound = match (blocker, t5) {
-                    (Some(b), Some(t5)) => solve(b, LIMIT, |w| {
+                    (Some(b), Some(_)) => solve(b, LIMIT, |w| {
                         // Requests in [0, w]: one at 0 too.
                         let n = w + 1;
                         let mut sum = b + stub + counters_in(interface, n);
                         if above(Rupt::T5) {
-                            sum += n.div_ceil(every5) * t5;
+                            sum += t5_in(n);
                         }
                         if above(Rupt::T3) {
                             sum += self.t3_work(interface, state, roots, w)?;
@@ -127,20 +138,22 @@ impl Check<'_> {
         out
     }
 
-    /// T5RUPT's longest run, in thirds: with the T5 task, its run and the counters that come in
-    /// it; `None` where that's past the Rupt Lock (E1009).
-    fn t5_body(&self, interface: &Interface, state: &State, background: u64) -> Option<u64> {
-        let Some(t) = (0..self.lir.tasks.len()).find(|&t| self.lir.tasks[t].timer == Timer::T5) else {
-            return Some(at_background(
-                3 * self.timing.at(&interface.handler(Rupt::T5).cost).get(),
-                background,
-            ));
+    /// T5RUPT's runs, in thirds, each with the counters that come in it: with T5 tasks, each
+    /// one's, with the task; with none, its own. `None` where one is past the Rupt Lock (E1009).
+    fn t5_bodies(&self, interface: &Interface, state: &State, background: u64) -> Vec<(Option<usize>, Option<u64>)> {
+        let body = |own: u64| {
+            solve(own, super::HANDLER, |b| {
+                Some(at_background(own + counters_in(interface, b), background))
+            })
+            .value()
         };
-        let own = self.task_run(t, state.steps[t]) + self.t5_run(interface);
-        solve(own, super::HANDLER, |b| {
-            Some(at_background(own + counters_in(interface, b), background))
-        })
-        .value()
+        let t5 = self.lir.t5_tasks();
+        if t5.is_empty() {
+            return vec![(None, body(3 * self.timing.at(&interface.handler(Rupt::T5).cost).get()))];
+        }
+        t5.into_iter()
+            .map(|t| (Some(t), body(self.t5_task_run(interface, state, t))))
+            .collect()
     }
 
     /// E1011 for a handler that can be taken later than its `late:`. One with no bound is

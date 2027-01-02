@@ -109,7 +109,7 @@ impl Check<'_> {
     /// Check 1 and 4: every stretch the job code has, and the runtime's.
     fn stretches(&mut self, interface: &Interface, background: u64) -> Option<u64> {
         let rows = self.lir.jobs.len() + self.lir.tasks.len();
-        let step = (self.timing.walk.get() - self.timing.t5_step.get()).div_ceil(u64::try_from(rows).expect("rows fit"));
+        let step = (self.timing.walk.get() - self.t5_steps()).div_ceil(u64::try_from(rows).expect("rows fit"));
         let runtime = [
             ("the dispatch into a job", self.timing.dispatch.1.get()),
             (
@@ -190,11 +190,10 @@ impl Check<'_> {
             .map(|r| 3 * self.timing.at(&interface.handler(r).cost).get())
             .max()
             .unwrap_or(0);
-        // The T5 task runs in T5RUPT, on its own: no other interrupt comes in it, but the counters
+        // A T5 task runs in T5RUPT, on its own: no other interrupt comes in it, but the counters
         // do.
-        let t5 = (0..self.lir.tasks.len()).find(|&t| self.lir.tasks[t].timer == Timer::T5);
-        if let Some(t) = t5 {
-            let own = self.task_run(t, state.steps[t]) + self.t5_run(interface);
+        for t in self.lir.t5_tasks() {
+            let own = self.t5_task_run(interface, state, t);
             match solve(own, HANDLER, |b| {
                 Some(at_background(own + counters_in(interface, b), background))
             }) {

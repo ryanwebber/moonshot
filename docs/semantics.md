@@ -1196,15 +1196,26 @@ task DAP (every: 10cs, timer: Timer::T5) {
 ```
 
 It follows every task rule, and its stores are all or nothing. `$core::arm` and `$core::disarm`
-arm and disarm it, but no timer entry is linked: while it's armed, every T5RUPT runs it, whatever
-T3 has due, from the next one on (its `at:` doesn't move that). Its `every` is T5's period, at
-most 10 cs, since the Rupt Lock check counts on T5RUPT that often, and a build has one T5 task at
-most (E0924): T5 has one period and one handler. The runtime
-only owns the T5RUPT dispatch (runtime/adapted/t5disp.agc), which sets TIME5 again each time and
-runs the task while its entry is armed. A restart keeps the entry armed and leaves it off the T3
-list, and T5 comes back with the restart, so the task runs again from its next period. For the
-load check it is an interrupt: its run and T5RUPT's are one handler run, under the Rupt Lock, and
-its share comes every period. [examples/dap.moon](../examples/dap.moon) has one. Guidance commands
+arm and disarm it, but no timer entry is linked: while it's armed, T5RUPT runs it each period,
+whatever T3 has due, from the next one on (its `at:` doesn't move that). Its `every` is T5's
+period, at most 10 cs, since the Rupt Lock check counts on T5RUPT that often.
+
+A T5 task runs with interrupts off, so a long one holds T3RUPT, T4RUPT and the downlist off for
+all of its run. Luminary splits its DAP into PAXIS and QRAXIS, each in its own T5RUPT, and a
+program can too: it declares several T5 tasks, a round. They share one `every` (E0924), and T5RUPT
+runs one a time, in the order they're declared, spread over the period as evenly as whole
+centiseconds go: three every 10 cs run 3, 3 and 4 cs apart, so each runs once a period. So there
+can be no more of them than the period has centiseconds. Each is a task of its own, with its own
+row, restart and end save, and hands what it works out to the next in module vars. One that's
+disarmed keeps its slot: T5RUPT skips it, and the others keep their times. Every T5RUPT run costs
+its dispatch besides the task, so a slice is worth it only where the run it splits is long.
+
+The runtime only owns the T5RUPT dispatch (runtime/adapted/t5disp.agc), which sets TIME5 again
+each time and runs the slot's task while its entry is armed. A restart keeps the entries armed and
+leaves them off the T3 list, and T5 comes back with the restart, so the round goes on from its
+next slot. For the load check each is an interrupt: its run and T5RUPT's are one handler run,
+under the Rupt Lock, and its share comes every period. [examples/dap.moon](../examples/dap.moon)
+has a round of two. Guidance commands
 the DAP through shared data, such as `attitude_target`, which a job writes and the DAP reads
 untorn.
 
@@ -1708,11 +1719,11 @@ the program to two of them, each an error:
   as T5RUPT comes due, up to 100 ms after the last interrupt, so it must end within 2464 mct (28.9
   ms), with the program's `background`. An interrupt's run must end within 139 ms: T3RUPT's with
   every task and wake that can come due while it runs. A stretch that never ends (a loop with
-  interrupts off) is an error too. The T5 task's run, with its T5RUPT's, is one interrupt's run,
+  interrupts off) is an error too. A T5 task's run, with its T5RUPT's, is one interrupt's run,
   and must end within 139 ms too;
 - interrupt latency (E1011): handlers don't nest, so a request waits for the stretch or lower
-  handler running when it comes, the T5 task's whole run in T5RUPT among them, then for every
-  higher handler that comes meanwhile. T3RUPT and T4RUPT must be taken within 12 cs of their
+  handler running when it comes, a T5 task's whole run in T5RUPT among them, then for every
+  higher handler that comes meanwhile: a round's tasks one a slot. T3RUPT and T4RUPT must be taken within 12 cs of their
   request (T4RUPT's SYNCT4 steps TIME4 on at most that far). DOWNRUPT comes every 20 ms whatever
   the program does, so one later than that loses a downlist word pair: the report says so, and it
   is no error;

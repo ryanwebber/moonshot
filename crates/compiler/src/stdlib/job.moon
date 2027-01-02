@@ -50,5 +50,5 @@ job DSKY(priority: 24, on_error: OnError::Continue) {
 program P00(number: 0) {}
 
 // What runs a task (proposal jobs-and-scheduler, 2.2 and 10): T3RUPT from the timer list, or T5RUPT
-// every `every`: at most one T5 task a build (E0924).
+// every `every`: several T5 tasks are a round, one a T5RUPT, in one `every` (E0924).
 enum Timer { T3, T5 }
