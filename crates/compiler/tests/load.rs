@@ -443,3 +443,59 @@ fn a_sleep_on_a_cycle_is_counted_once() {
         "LO within {until} mct, with a wait {wait}, HI's wake {hi_wake}"
     );
 }
+
+/// A V37 selects P1 or P2, and P1's GUARD, which the V37 starts, selects P2 once a start with
+/// `guard`. NAV is in both, so its starts are the V37's alone: GUARD's select comes while NAV
+/// runs, and starts nothing of NAV's, unless NAV can end, as `nav` in its loop may make it.
+fn beside_program(guard: &str, nav: &str) -> String {
+    format!(
+        "sub noun(number: $dsky::NounNumber) -> bool {{ return $dsky::standard(number: number); }}
+sub load(number: $dsky::NounNumber) -> bool {{ return false; }}
+sub verb(number: $dsky::VerbNumber) -> bool {{ return false; }}
+state change_program (number: $dsky::ProgramNumber) {{
+    if number == 1 {{ goto $program::select(next: P1); }}
+    if number == 2 {{ goto $program::select(next: P2); }}
+    $dsky::oper_err();
+    done;
+}}
+job NAV (priority: 20) {{
+    state start () {{
+        for i in 1..400 {{ $tests::set_raw(slot: 0, value: i); }}
+        goto pass();
+    }}
+}}
+state pass () {{
+    if $clock::now() > 9000cs {{ {nav} }}
+    goto wait(for: 200cs) then goto pass();
+}}
+job GUARD (priority: 21) {{
+    state start () {{
+        if $clock::now() > 0cs {{ {guard} }}
+        goto wait(for: 100cs) then goto start();
+    }}
+}}
+job OTHER (priority: 22) {{
+    state start () {{ goto wait(for: 100cs) then goto start(); }}
+}}
+program P1 (number: 1) {{ NAV, GUARD }}
+program P2 (number: 2) {{ NAV, OTHER }}
+state main () {{ goto $program::select(next: P1); }}
+"
+    )
+}
+
+#[test]
+fn a_select_never_starts_a_job_that_runs_beside_the_selector() {
+    let nav = |guard: &str, nav: &str| {
+        let c = compiled(&beside_program(guard, nav));
+        assert_eq!(findings(&c), Vec::<String>::new());
+        load_lines(&c, "NAV")
+    };
+    let (select, watch) = ("$core::select(P2);", "$tests::set_raw(slot: 1, value: 1);");
+    let idle = "$tests::set_raw(slot: 2, value: 1);";
+    assert_eq!(nav(select, idle), nav(watch, idle));
+    // A NAV that can end, or that GUARD can stop, may be started again by GUARD's select.
+    assert_ne!(nav(select, "done;"), nav(watch, "done;"));
+    let stop = "$core::stop(NAV); $core::select(P2);";
+    assert_ne!(nav(stop, idle), nav("$core::stop(NAV);", idle));
+}

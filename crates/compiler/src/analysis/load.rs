@@ -949,16 +949,35 @@ impl Check<'_> {
 
     /// Whether a select a body of root `r` makes may start job `j`: it selects a program that
     /// lists `j` (or one whose target isn't a constant, of any program the root names), unless `j`
-    /// is [`Self::persistent`]; a select by `j` itself only if the save that commits it ends `j`: a
-    /// running job goes on undisturbed (semantics 9.1).
+    /// is [`Self::persistent`] or runs whenever `r` does ([`Self::runs_beside`]); a select by `j`
+    /// itself only if the save that commits it ends `j`: a running job goes on undisturbed
+    /// (semantics 9.1).
     fn select_starts(&self, r: usize, j: usize) -> impl Fn(&Makes) -> bool + '_ {
         let nj = self.lir.jobs.len();
-        let persistent = self.persistent(j);
+        let persistent = self.persistent(j) || (r < nj && self.runs_beside(r, j));
         let names = self.selects(if r < nj { Writer::Job(r) } else { Writer::Task(r - nj) }, j);
         move |m: &Makes| {
             let lists = (m.any_select && names) || m.selected.iter().any(|&p| self.lists(p, j));
             lists && !persistent && (r != j || m.ends)
         }
+    }
+
+    /// Whether job `j` runs whenever job `r` does, so no select `r` makes starts it: only selects
+    /// start `r`, every program that lists `r` lists `j`, so the select that started `r` started
+    /// `j` too or found it running, and `j` never ends: none of its states ends it and nothing
+    /// stops it but a test's teardown. An abort of `j` selects the abort program, which stops `r`
+    /// unless it lists both.
+    fn runs_beside(&self, r: usize, j: usize) -> bool {
+        let lists = |p: &crate::lir::Program, x: usize| p.jobs.iter().any(|row| usize::from(row.number()) - 1 == x);
+        let (job_r, job_j) = (self.roots.jobs[r], self.roots.jobs[j]);
+        r != j
+            && self.listed.contains(&r)
+            && self.lir.programs.iter().all(|p| !lists(p, r) || lists(p, j))
+            && self
+                .makes
+                .values()
+                .all(|m| !m.any_start && !m.starts.contains(&job_r) && (m.test_end || (!m.any_stop && !m.stops.contains(&job_j))))
+            && self.job_burst(j, |m| m.ends) == (0, 0, 0)
     }
 
     /// Job `j`'s starts a cs: each requester's releases times its burst, summed.

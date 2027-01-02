@@ -1,36 +1,38 @@
 // P66, the rate of descent phase of the landing, after Luminary099's
 // LUNAR_LANDING_GUIDANCE_EQUATIONS.agc: GUILDENSTERN and STARTP66 (page 800), RODTASK and RODCOMP
-// (pages 816-819). A first cut, written with what the language has today, to find what P66 needs.
+// (pages 816-819), with SERVICER's navigation and the landing radar beside it.
 //
-// In P64, `SERVICER` navigates every 2 s and, as GUILDENSTERN does, selects P66 once the ROD
-// switch has been clicked with the mode control in ATT HOLD. P66's `ROD` starts by holding the
-// rate the LM is descending at (STARTP66), then every second, as RODCOMP: moves the commanded
-// rate 1 ft/s for each click since its last pass, brings navigation up to date from the PIPA's
-// pulses and gravity, works out the acceleration that takes the rate to the command in TAUROD
-// (1.5 s), compensates for the engine's lag from the acceleration the PIPA measured, and commands
-// the thrust that gives it at the LM's mass, which it then lowers by the propellant that burnt.
-// Noun 60 is a `var`, which both programs write, as Luminary sets HDOTDISP in P64 and P66: their
-// jobs never run together. The hardware is the stdlib's: `$pipa::read` for the PIPA and the time
-// it was read, `$lm` for the ROD switch, ATT HOLD and the RHC, `$rcs` for the jets and the
-// isolation valves, and `$dps` for the engine and the throttle.
+// Both programs list SERVICER, which navigates every 2 s from the pad load's state vector, the
+// PIPAs and the landing radar (examples/servicer.moon, where it is described), LRREAD, which reads
+// the radar, and the DAP, the attitude hold. P64's guidance is a stub, GUILD: it holds the
+// throttle at about the hover thrust and, as GUILDENSTERN does, selects P66 once the ROD switch has
+// been clicked with the mode control in ATT HOLD. A select stops and starts only what the two
+// programs don't share, so navigation goes on through it. P66's `ROD` starts by holding the rate
+// the LM is descending at (STARTP66), then every second, as RODCOMP: moves the commanded rate
+// 1 ft/s for each click since its last pass, brings SERVICER's vertical rate up to date from the
+// PIPA's pulses and gravity since its pass, works out the acceleration that takes the rate to the
+// command in TAUROD (1.5 s), compensates for the engine's lag from the acceleration the PIPA
+// measured, and commands the thrust that gives it at the LM's mass, which it then lowers by the
+// propellant that burnt. The hardware is the stdlib's: `$pipa::read` for the PIPA and the time it
+// was read, `$lr` for the radar, `$lm` for the ROD switch, ATT HOLD and the RHC, `$rcs` for the
+// jets and the isolation valves, and `$dps` for the engine and the throttle.
 //
 // Simplified against Luminary, until the language and the test world have what they need:
-//   - the thrust axis is vertical, stable-member X, as the harness's world flies it: no
-//     vectors, `dot`, `unit` or `abval`, and no sines, cosines or matrices for CDU*NBSM, so
-//     navigation doesn't read the CDUs (only the DAP does), there's no division by the thrust
-//     axis's cosine with the vertical, and PIPA X stands for the |ΔV| Luminary measures; noun
-//     60's horizontal rate is PIPA Y's;
-//   - no landing radar update of the altitude, no MINFORCE / MAXFORCE beyond the throttle's range,
-//     and no PIPA bias.
+//   - the thrust axis is vertical, stable-member X, as the harness's world flies it at the site:
+//     ROD takes PIPA X for the vertical between SERVICER's passes, and the DAP holds the attitude
+//     at zero gimbal angles;
+//   - no MINFORCE / MAXFORCE beyond the throttle's range, and the LM's mass a constant at P66;
+//   - SERVICER's simplifications, listed in examples/servicer.moon; here the altitude reading is
+//     always tested for reasonableness, as Luminary does past high gate, which is before P64.
 //
 // This file is the flight program: `moonshot build --rope p66.bin examples/p66.moon` builds the
 // rope NASSP flies, with no test code in it. Its test is p66.test.moon, the test side, which the
-// test build adds to this same code (docs/testing.md): the harness's world, the crew's inputs and
-// the check.
+// test build adds to this same code (docs/testing.md): the harness's world, the pad load, the
+// crew's inputs and the check.
 
 type Rate     = sp<B9, m/s>;                  // HDOTDISP, VDGVERT
-type Vel      = dp<B9, m/s>;                  // the velocity navigation integrates
-type Altitude = dp<B14, m>;                   // to 1/16384 m: a 10 cs step at 0.1 m/s is 0.01 m
+type Vel      = dp<B9, m/s>;                  // the vertical rate ROD works with
+type Altitude = dp<B14, m>;
 type Accel    = sp<B4, m/s2>;
 type Thrust   = sp<B16, N> in 4_500.0N .. 27_000.0N;
 type Mass     = sp<B15, kg>;
@@ -38,119 +40,515 @@ type Cmd      = Rate in -10.0m/s .. 3.0m/s;   // the commanded rate's limits
 type Step     = sp<B2, s>;                    // the time between two passes
 
 const RODSCALE: sp<B0, m/s> = ~0.3048m/s;     // 1 ft/s a click
-const KPIP:     sp<B-6, m/s> = ~0.01m/s;      // a PIPA pulse
 const INV_TAU:  sp<B0, Hz>  = ~0.6667Hz;      // 1 / TAUROD, 1.5 s
 const LAG_TAU:  sp<B0>      = 0.25;           // LAG/TAU: the engine's lag over the response time
 const LUNAR_G:  Accel       = ~1.62m/s2;
 const VE:       sp<B12, m/s> = 3_050.0m/s;    // the DPS's exhaust velocity
 const LM_MASS:  Mass        = 7_500.0kg;
 
-// ── Navigation ──────────────────────────────────────────────────────────────
+// ── Navigation: SERVICER ────────────────────────────────────────────────────
 
-// The state navigation keeps, and the PIPA reading it's valid at: running totals of PIPA X's
-// (up, the thrust axis) and PIPA Y's pulses, and the time it was read.
-type Nav = {
-    h:      Altitude,
-    hdot:   Vel,
-    vh:     Vel,       // the horizontal velocity, along stable-member Y
-    pulses: int,
-    across: int,
-    at:     time,
-};
+type Position = vec<dp<B24, m>>;           // ±16 777 km, to 1/16 m: Luminary's lunar R
+type Velocity = vec<dp<B13, m/s>>;         // ±8192 m/s
+type Gravity  = vec<dp<B2, m/s2>>;          // two of them summed stay under 4 m/s2
+type DeltaV   = dp<B8, m/s>;                // one axis's velocity change over a pass
 
-// The time between two PIPA readings, in seconds: `as` converts the cs, multiplying by 1/100,
-// through sp<B14, cs> first, since the dp<B22, s> product of a dp<B28, cs> counts 1/64 s (W0009).
+// The state vector the ground loads, in the reference frame (Luminary's RN, VN and the time).
+type StateVector = { position: Position, velocity: Velocity, at: time };
+
+pad var REFSMMAT: mat<dp<B1>>;              // the reference frame to stable-member axes
+pad var sv: StateVector;
+pad var PBIAS: vec<sp<B-5, m/s2>>;          // PBIASX-Z: each PIPA's bias
+pad var PIPASCF: vec<sp<B-9>>;              // PIPASCFX-Z: each PIPA's scale-factor error
+
+const KPIP: dp<B-6, m/s> = ~0.01m/s;        // a PIPA pulse
+const MU: dp<B43, m3/s2> = ~4_902_777_900_000.0m3/s2;   // the Moon's GM
+const MOON_R: dp<B24, m> = 1_737_400.0m;    // the world's flat ground, from the centre
+
+// Navigation's state, in stable-member axes about the Moon's centre: position, velocity, the
+// gravity at the position, and the PIPA counts and time it's valid at.
+type Nav = { r: Position, v: Velocity, g: Gravity, pipas: vec<int>, at: time };
+
+// Through sp<B14, cs> first: a dp<B28, cs> times 0.01 s/cs would keep dp<B22, s>, whose last bit
+// is 1/64 s, and lose up to that every pass.
 sub elapsed(from: time, to: time) -> Step {
     return saturate(saturate(wrap(to - from) as sp<B14, cs>) as Step);
 }
 
-// Bring `nav` up to the PIPA: its pulses since, and gravity's part.
-sub integrate(nav: Nav) -> Nav {
-    let p = $pipa::read();
-    let dv = KPIP * wrap(p.x - nav.pulses);
-    let dt = elapsed(from: nav.at, to: p.at);
-    let hdot = saturate(nav.hdot + dv - LUNAR_G * dt);
-    return Nav {
-        h:      saturate(nav.h + saturate((nav.hdot + hdot) / 2) * dt),   // at the mean rate
-        hdot:   hdot,
-        vh:     saturate(nav.vh + KPIP * wrap(p.y - nav.across)),
-        pulses: p.x,
-        across: p.y,
-        at:     p.at,
+// The vertical at a position, and its distance from the Moon's centre.
+type Vertical = { up: vec<dp<B1>>, d: dp<B24, m> };
+
+// Gravity at `at`: GM / d^2 towards the Moon's centre.
+sub gravity(at: Vertical) -> Gravity {
+    let d2: dp<B42, m2> = saturate(at.d * at.d);
+    let g: dp<B2, m/s2> = MU / d2;
+    return -((at.up * g) as Gravity);
+}
+
+// The pulses a PIPA counted from `before` to `now`. A counter at +16383 overflows to +0
+// (yaAGC's CounterPINC, as the AGC), and −16383 to −0, losing 2^14 from the difference; Luminary
+// zeroes the PIPAs at each read, the stdlib reads without zeroing, so the 2^14 goes back here.
+// Fewer than 8192 pulses a pass is 80 m/s in 2 s.
+sub counted(now: int, before: int) -> int {
+    let d = wrap(now - before);
+    if d > 8191 {
+        return d - 16383 - 1;
+    } else if d < -8191 {
+        return d + 16383 + 1;
+    }
+    return d;
+}
+
+// 1/PIPA: an axis's pulses, less their scale-factor error and the bias over the time.
+sub compensate(pulses: int, scale: sp<B-9>, bias: sp<B-5, m/s2>, dt: Step) -> DeltaV {
+    let dv = KPIP * pulses;
+    return (dv + dv * scale - bias * dt) as DeltaV;
+}
+
+// Navigation's state: SERVICER's alone to write.
+var nav: Nav = Nav {
+    r: [0.0m, 0.0m, 0.0m], v: [0.0m/s, 0.0m/s, 0.0m/s], g: [0.0m/s2, 0.0m/s2, 0.0m/s2],
+    pipas: [0, 0, 0], at: 0cs,
+};
+
+// The velocity and its time the pass before: `navigate` keeps it, for VELUPDAT to interpolate.
+type Was = { v: Velocity, at: time };
+var was: Was = Was { v: [0.0m/s, 0.0m/s, 0.0m/s], at: 0cs };
+
+// The vertical at `nav`'s position, which `settle` finds for the gravity, and the altitude update
+// and `publish` read rather than find again. An altitude update moves the position along `up`,
+// so `up` still holds after it, and it moves `d` by as much.
+var vert: Vertical = Vertical { up: [0.0, 0.0, 0.0], d: 0.0m };
+
+// Working memory: SERVICER's job must fit a switched erasable bank (256 words), and a sub's
+// words stack on those of every body that calls it, so the navigation is split into siblings
+// that each write `nav` and return, not one chain of big subs passing records up.
+
+// Average-G, first half: `nav` over `dt`, with the velocity change `dv` the PIPAs sensed, to the
+// counts `pipas` at `at`, with the gravity at the old position only. `settle` adds the new one.
+sub advance(dv: Velocity, dt: Step, pipas: vec<int>, at: time) {
+    // A dp over a number is DV's sp quotient, so halve the time instead.
+    let n = nav;
+    let half: Step = dt / 2;
+    let vg = n.v + n.g * half;
+    nav = Nav {
+        r: (n.r + (vg + dv * 0.5) * dt) as Position,
+        v: (vg + dv) as Velocity,
+        g: n.g, pipas: pipas, at: at,
     };
 }
 
-// ── P64, stubbed: navigation and the switch to P66 ──────────────────────────
+// Average-G, second half: the gravity at the new position, and `half` a pass of it.
+sub settle(half: Step) {
+    let n = nav;
+    let up = unit(n.r);
+    let at = Vertical { up: up, d: saturate(dot(up, n.r) as dp<B24, m>) };
+    vert = at;
+    let g = gravity(at: at);
+    nav = Nav { r: n.r, v: (n.v + g * half) as Velocity, g: g, pipas: n.pipas, at: n.at };
+}
 
-var nav: Nav = Nav { h: 120.0m, hdot: -1.0m/s, vh: 0.0m/s, pulses: 0, across: 0, at: 0cs };   // SERVICER's
-var p64_clicks: int = 0;      // SERVICER's: the switch's total when P64 began
+sub integrate(dv: Velocity, dt: Step, pipas: vec<int>, at: time) {
+    advance(dv: dv, dt: dt, pipas: pipas, at: at);
+    settle(half: dt / 2);
+}
 
-job SERVICER (priority: 20, period: 200cs) {
-    // P63 left the engine on and the throttle at 12 000 N, about the hover thrust. `nav` starts
-    // as the world does, with the clock and the PIPAs at zero.
+// READACCS: the PIPAs' velocity change since `nav`, compensated, and the time it took.
+type Sensed = { dv: Velocity, dt: Step, pipas: vec<int>, at: time };
+
+sub sensed() -> Sensed {
+    let n = nav;
+    was = Was { v: n.v, at: n.at };
+    let p = $pipa::read();
+    let dt = elapsed(from: n.at, to: p.at);
+    let dv: Velocity = [
+        compensate(pulses: counted(now: p.x, before: n.pipas[0]), scale: PIPASCF[0], bias: PBIAS[0], dt: dt),
+        compensate(pulses: counted(now: p.y, before: n.pipas[1]), scale: PIPASCF[1], bias: PBIAS[1], dt: dt),
+        compensate(pulses: counted(now: p.z, before: n.pipas[2]), scale: PIPASCF[2], bias: PBIAS[2], dt: dt),
+    ];
+    return Sensed { dv: dv, dt: dt, pipas: [p.x, p.y, p.z], at: p.at };
+}
+
+// CALCRVG: integrate `nav` up to the PIPAs.
+sub navigate() {
+    let s = sensed();
+    integrate(dv: s.dv, dt: s.dt, pipas: s.pipas, at: s.at);
+}
+
+// Coasting: gravity alone, from `nav` to `to`.
+sub coast(to: time) {
+    let n = nav;
+    integrate(dv: [0.0m/s, 0.0m/s, 0.0m/s], dt: elapsed(from: n.at, to: to), pipas: n.pipas, at: to);
+}
+
+// The pad load's state vector, in stable-member axes, with the PIPAs' counts now, and the
+// gravity there.
+sub pad_loaded() {
+    let m = REFSMMAT;
+    let s = sv;
+    let p = $pipa::read();
+    nav = Nav {
+        r: (m * s.position) as Position, v: (m * s.velocity) as Velocity, g: [0.0m/s2, 0.0m/s2, 0.0m/s2],
+        pipas: [p.x, p.y, p.z], at: s.at,
+    };
+    settle(half: 0.0s);
+}
+
+// ── Landing radar incorporation ─────────────────────────────────────────────
+
+// The weights and the reasonableness tests: Apollo 11's pad load (NASSP's Apollo 11 PDI
+// scenario: DELQFIX, LRVMAX, LRVF, LRWVZ-LRWVFF in E5 1520-1536, LRHMAX and LRWH in E7 1420-1421).
+const DELQFIX: sp<B8, m> = ~60.96m;         // 200 ft
+const H_MAX:   dp<B24, m> = 15_240.0m;      // LRHMAX, 50 000 ft: no altitude update above it
+const W_H:     sp<B0> = ~0.35;               // LRWH
+const V_MAX:   sp<B10, m/s> = ~609.6m/s;    // LRVMAX, 2000 ft/s: no velocity update above it
+const V_F:     sp<B10, m/s> = ~60.96m/s;    // LRVF, 200 ft/s: below it, the weight is W_VF
+const W_V:     sp<B0> = ~0.3;               // LRWVX-Z
+const W_VF:    sp<B0> = ~0.2;               // LRWVFX-Z
+const V_TOL:   sp<B2, m/s> = ~2.286m/s;     // 7.5 ft/s
+const LR_BELOW: sp<B2, m> = 3.0m;           // the radar, down the LM's −X from its reference
+
+type Beam = vec<dp<B1>>;                    // a unit vector along a beam
+
+// The LR's beams in navigation-base axes, as NASSP's LEM_LR and harness::world turn them with
+// the antenna (LRALPHA −6° about X, the antenna tilted 24° at position 1 and 0° at 2; the range
+// beam 20.38° from the antenna's −X towards its −Z): Luminary's HBEAMNB and VXBEAMNB-VZBEAMNB.
+sub range_beam(antenna: $lr::Antenna) -> Beam {
+    if antenna == $lr::Antenna::One {
+        return [~-0.714717, ~-0.073109, ~-0.695582];
+    }
+    return [~-0.937404, ~-0.036401, ~-0.346337];
+}
+
+sub velocity_beam(antenna: $lr::Antenna, beam: $lr::Beam) -> Beam {
+    if beam == $lr::Beam::VelY {
+        return [0.0, ~0.994522, ~-0.104528];
+    }
+    if antenna == $lr::Antenna::One {
+        if beam == $lr::Beam::VelX {
+            return [~0.913545, ~0.042516, ~0.404508];
+        }
+        return [~-0.406737, ~0.095492, ~0.908541];
+    }
+    if beam == $lr::Beam::VelX {
+        return [1.0, 0.0, 0.0];
+    }
+    return [0.0, ~0.104528, ~0.994522];
+}
+
+// The reasonableness tests: an altitude reading `dh` off the estimate `h` is believed within
+// DELQFIX + h/8, and a velocity reading `dv` off the estimate within 7.5 ft/s + |v|/8.
+sub altitude_reasonable(dh: dp<B24, m>, h: dp<B24, m>) -> bool {
+    return abs(dh) < (DELQFIX + h * 0.125) as dp<B24, m>;
+}
+
+sub velocity_reasonable(dv: dp<B15, m/s>, speed: dp<B13, m/s>) -> bool {
+    return abs(dv) < (V_TOL + speed * 0.125) as dp<B15, m/s>;
+}
+
+// The last readings the LR job heard, with their clocks and CDUs: LRREAD's alone to write.
+var range_in: Option<Ground> = None;
+var velocity_in: Option<Along> = None;
+
+// The clocks of the last readings SERVICER took in, so it takes each once: SERVICER's to write.
+// A reading comes in up to a second after the radar made it, maybe past the pass it fell in, so
+// a new one is any newer than the last, not one between two passes.
+var range_heard: time = 0cs;
+var velocity_heard: time = 0cs;
+
+// A reading turned to stable-member axes by the CDUs it was made at. A range reading is where
+// the beam meets the ground from the LM's reference, less the radar's offset down the LM's −X,
+// and SERVICER needs only its component along the vertical: the altitude it measures. A velocity
+// reading is its beam's direction and the speed along it, with the LM's speed as the estimate
+// had it when LRREAD heard the reading, which sets the update's weight.
+type Slant = { rise: dp<B17, m>, at: time };
+type Along = { beam: vec<dp<B2>>, speed: dp<B14, m/s>, lm: dp<B13, m/s>, at: time };
+
+// A range reading in stable-member axes: from the LM's reference to where the beam meets the
+// ground. LRREAD turns each as it hears it, at the CDUs the radar made it at, so that SERVICER's
+// pass needs only its component along the vertical.
+type Ground = { to: vec<dp<B17, m>>, at: time };
+
+sub ground(m: $lr::Range) -> Ground {
+    let smnb = $att::smnb(cdus: m.cdus);
+    let beam = transpose(smnb) * range_beam(antenna: m.antenna);
+    return Ground { to: saturate((beam * (m.ft as dp<B17, m>) - smnb[0] * LR_BELOW) as vec<dp<B17, m>>), at: m.at };
+}
+
+sub along(m: $lr::Velocity) -> Along {
+    let beam = transpose($att::smnb(cdus: m.cdus)) * velocity_beam(antenna: m.antenna, beam: m.beam);
+    return Along { beam: beam, speed: m.fps as dp<B14, m/s>, lm: abs(nav.v), at: m.at };
+}
+
+// The range reading SERVICER hasn't taken in yet, if there's one, along the vertical `vert`.
+sub new_range() -> Option<Slant> {
+    var out: Option<Slant> = None;
+    match range_in {
+        Some(m) => {
+            if m.at > range_heard {
+                range_heard = m.at;
+                out = Some(Slant { rise: saturate(-dot(m.to, vert.up) as dp<B17, m>), at: m.at });
+            }
+        }
+        None => {}
+    }
+    return out;
+}
+
+sub new_velocity() -> Option<Along> {
+    var out: Option<Along> = None;
+    match velocity_in {
+        Some(m) => {
+            if m.at > velocity_heard {
+                velocity_heard = m.at;
+                out = Some(m);
+            }
+        }
+        None => {}
+    }
+    return out;
+}
+
+// POSUPDAT: the altitude reading `m`, against the estimate's altitude at the reading's time (the
+// position `here` and velocity `v` at `at`), says how far to move the position up: W_H (1 − h /
+// H_MAX) of the difference.
+sub altitude_update(m: Slant, v: Velocity, at: time, here: Vertical) -> dp<B24, m> {
+    let up = here.up;
+    let h = here.d - MOON_R;
+    if h >= H_MAX {
+        return 0.0m;
+    }
+    // The estimate at the reading, back along the vertical rate.
+    let estimate = h + dot(up, v) * elapsed(from: at, to: m.at);
+    let dh = saturate((m.rise - estimate) as dp<B24, m>);
+    if not altitude_reasonable(dh: dh, h: h) {
+        return 0.0m;
+    }
+    let w: sp<B0> = saturate((W_H - W_H * saturate((h / H_MAX) as sp<B1>)) as sp<B0>);
+    return saturate((dh * w) as dp<B24, m>);
+}
+
+// VELUPDAT: the velocity reading `m` along its beam, against the estimate's along it at the
+// reading's time (`v` at `at`, and `was`, the pass before's, in a line), moves `v` along the
+// beam by the weight: W_VF below V_F, W_V (1 − |v| / V_MAX) up to V_MAX, none above it, |v| the
+// LM's speed when LRREAD heard the reading.
+sub velocity_update(m: Along, v: Velocity, at: time) -> Velocity {
+    let before = was;
+    let now = dot(m.beam, v);
+    let earlier = dot(m.beam, before.v);
+    // The reading is at most 3 s old, a pass 2 s long.
+    let back: sp<B2> = saturate(elapsed(from: at, to: m.at) / elapsed(from: before.at, to: at));
+    let estimate = now + (now - earlier) * back;
+    let dv = saturate((m.speed - estimate) as dp<B15, m/s>);
+    let speed = m.lm;   // LRREAD's: the speed when it heard the reading, up to a pass old
+    if not velocity_reasonable(dv: dv, speed: speed) or speed >= V_MAX {
+        return v;
+    }
+    var w: sp<B0> = W_VF;
+    if speed >= V_F {
+        w = saturate((W_V - W_V * saturate((speed / V_MAX) as sp<B1>)) as sp<B0>);
+    }
+    return (v + m.beam * (dv * w)) as Velocity;
+}
+
+// `nav` with the LR's new readings in. `pass` turns each to stable-member axes, in a sub beside
+// these, not under them, so the attitude matrix's words and the update's overlay.
+sub correct_altitude(reading: Option<Slant>) {
+    match reading {
+        Some(m) => {
+            let n = nav;
+            let here = vert;
+            let up = altitude_update(m: m, v: n.v, at: n.at, here: here);
+            nav = Nav { r: (n.r + here.up * up) as Position, v: n.v, g: n.g, pipas: n.pipas, at: n.at };
+            vert = Vertical { up: here.up, d: saturate(here.d + up) };
+        }
+        None => {}
+    }
+}
+
+sub correct_velocity(reading: Option<Along>) {
+    match reading {
+        Some(m) => {
+            let n = nav;
+            nav = Nav { r: n.r, v: velocity_update(m: m, v: n.v, at: n.at), g: n.g, pipas: n.pipas, at: n.at };
+        }
+        None => {}
+    }
+}
+
+// What the rest of the rope reads of navigation, each pass: the vertical rate and the altitude,
+// and the PIPA X count and the time they're valid at, which ROD goes on from. SERVICER's alone to
+// write.
+type Fix = { hdot: Vel, h: Altitude, pulses: int, at: time };
+var fix: Fix = Fix { hdot: 0.0m/s, h: 0.0m, pulses: 0, at: 0cs };
+
+// Noun 60's horizontal rate, LRREAD's to write: it works it out from the navigation each second.
+var vh: Rate = 0.0m/s;
+
+sub publish() {
+    let n = nav;
+    let up = vert.up;
+    let vz = dot(up, n.v);
+    fix = Fix {
+        hdot: saturate(vz as Vel),
+        h: saturate((vert.d - MOON_R) as Altitude),
+        pulses: n.pipas[0],
+        at: n.at,
+    };
+}
+
+// Above the DSKY job (24), as GUILD and ROD are: below it, the DSKY's keys and rounds in a 2 s
+// window hold SERVICER's wake past its period (E1008). A key waits behind the passes instead.
+job SERVICER (priority: 25, period: 200cs) {
+    // The pad load, coasted to the first PIPA reading.
+    state start () {
+        pad_loaded();
+        let now = $clock::now();
+        coast(to: now);
+        publish();
+        goto next(due: now + 200cs);
+    }
+}
+
+// One sleep for the start and every pass: the load check counts a wake for each sleep a start
+// can reach.
+state next (due: time) {
+    goto wait_until(time: due) then goto pass(due: due);
+}
+
+// READACCS, then POSUPDAT and VELUPDAT with the readings that are new. Luminary recomputes the
+// gravity after moving the position (MUNGRAV); this keeps the one at the integrated position,
+// less than 0.0002 m/s2 off for the ~100 m a first update moves it.
+state pass (due: time) {
+    navigate();
+    goto correct(due: due);
+}
+
+// The corrections and the publish, past a switch point: a pass runs longer than the Night Watchman
+// allows without one, so it yields here, as Luminary's SERVICER does between its jobs.
+state correct (due: time) {
+    correct_altitude(reading: new_range());
+    correct_velocity(reading: new_velocity());
+    publish();
+    goto next(due: due + 200cs);
+}
+
+// LRHJOB and LRVJOB: each second, the reading asked for the second before, and a request for
+// the next: the range, then a velocity beam, X, Y and Z in turn, so a range and one velocity each
+// 2 s pass, as Luminary reads them. A reading lands about 9 cs after its request; one wake a
+// second, doing both, keeps the job's load low (the load check counts a wake each least gap).
+job LRREAD (priority: 19) {
+    state start () {
+        $lr::request(beam: $lr::Beam::Range);
+        goto heard(asked: $lr::Beam::Range, next: $lr::Beam::VelX);
+    }
+}
+
+// One sleep for the start and each second: the load check counts a wake for each sleep a start
+// can reach.
+state heard (asked: $lr::Beam, next: $lr::Beam) {
+    let n = nav;
+    let up = vert.up;
+    vh = saturate(abs(n.v - up * dot(up, n.v)) as Rate);
+    goto wait(for: 100cs) then goto listen(asked: asked, next: next);
+}
+
+// `asked` is the beam the last request asked for, `next` the velocity beam to ask for next.
+state listen (asked: $lr::Beam, next: $lr::Beam) {
+    if asked == $lr::Beam::Range {
+        match $lr::range() {
+            Some(m) => { range_in = Some(ground(m: m)); }
+            None => { range_in = None; }
+        }
+        $lr::request(beam: next);
+        goto heard(asked: next, next: next);
+    }
+    match $lr::velocity() {
+        Some(m) => { velocity_in = Some(along(m: m)); }
+        None => { velocity_in = None; }
+    }
+    var after = $lr::Beam::VelX;
+    if asked == $lr::Beam::VelX {
+        after = $lr::Beam::VelY;
+    } else if asked == $lr::Beam::VelY {
+        after = $lr::Beam::VelZ;
+    }
+    $lr::request(beam: $lr::Beam::Range);
+    goto heard(asked: $lr::Beam::Range, next: after);
+}
+
+// ── P64, stubbed: the switch to P66 ─────────────────────────────────────────
+
+var p64_clicks: int = 0;      // GUILD's: the switch's total when P64 began
+
+// P63 left the engine on and the throttle at 12 000 N, about the hover thrust. Above SERVICER:
+// below it, a pass and the DSKY's keys hold GUILD's wake past its period (E1008).
+job GUILD (priority: 26, period: 200cs) {
     state start () {
         $dps::engine_on();
         $dps::set_thrust(value: 12_000.0N);
         p64_clicks = $lm::rod_clicks();
-        let open = $rcs::open();
-        jets5 = open.ch5;
-        jets6 = open.ch6;
         commanded = Cdus { x: 0.0rev, y: 0.0rev, z: 0.0rev };
-        goto pass(n: nav, due: 200cs);
+        let now = $clock::now();
+        goto guild(due: now);
     }
 }
 
-// Every 2 s: navigate, then as GUILDENSTERN does, enter P66 in ATT HOLD once the switch has
-// been clicked.
-state pass (n: Nav, due: time) {
-    let next = integrate(nav: n);
-    nav = next;
+// Every 2 s: the valves for the DAP, then as GUILDENSTERN does, enter P66 in ATT HOLD once the
+// switch has been clicked.
+state guild (due: time) {
+    gp = $att::gimbal_to_body(cdus: $imu::cdus());
     let open = $rcs::open();
     jets5 = open.ch5;
     jets6 = open.ch6;
-    n60 = N60 { vh: saturate(next.vh as Rate), hdot: saturate(next.hdot as Rate), h: next.h };
     if $lm::att_hold() and $lm::rod_clicks() != p64_clicks {
         goto $program::select(next: P66);
     }
-    goto wait_until(time: due) then goto pass(n: next, due: due + 200cs);
+    goto wait_until(time: due + 200cs) then goto guild(due: due + 200cs);
 }
 
 // ── P66 ─────────────────────────────────────────────────────────────────────
 
-type N60 = { vh: Rate, hdot: Rate, h: Altitude };
-var n60: N60 = N60 { vh: 0.0m/s, hdot: 0.0m/s, h: 0.0m };   // SERVICER's in P64, ROD's in P66: noun 60
 var vdg: Rate = 0.0m/s;      // ROD's: VDGVERT, the commanded rate, for the downlink
+
+// SERVICER's vertical rate, `f`, brought up to the PIPA reading `p` with PIPA X's pulses since and
+// gravity.
+sub vertical(f: Fix, p: $pipa::Reading) -> Vel {
+    let dv = KPIP * counted(now: p.x, before: f.pulses);
+    return saturate(f.hdot + dv - LUNAR_G * elapsed(from: f.at, to: p.at));
+}
 
 // Above the DSKY job (24): below it, a key's work and DOWNRUPT's 5% hold ROD's wake past its
 // 100 cs period (E1008).
-job ROD (priority: 25, period: 100cs) {
+job ROD (priority: 27, period: 100cs) {
     // STARTP66: hold the rate it's descending at. The click that entered P66 counts, since
-    // RODCOMP adds RODCOUNT, which P64 didn't zero.
+    // RODCOMP adds RODCOUNT, which P64 didn't zero. The first pass runs now, on the PIPA since
+    // SERVICER's last fix: a sleep first would be a wake more a start.
     state start () {
-        let n = nav;
+        let p = $pipa::read();
+        let hdot = vertical(f: fix, p: p);
         commanded = Cdus { x: 0.0rev, y: 0.0rev, z: 0.0rev };
-        let open = $rcs::open();
-        jets5 = open.ch5;
-        jets6 = open.ch6;
-        goto wait_until(time: 300cs) then goto rodcomp(
-            nav: n, vdgvert: saturate((n.hdot as Rate) as Cmd), clicks_seen: p64_clicks,
-            mass: LM_MASS, due: 300cs);
+        goto rodcomp(
+            vdgvert: saturate((hdot as Rate) as Cmd), clicks_seen: p64_clicks, mass: LM_MASS,
+            pulses: fix.pulses, at: fix.at, due: p.at);
     }
 }
 
-// RODCOMP, every second.
-state rodcomp (nav: Nav, vdgvert: Cmd, clicks_seen: int, mass: Mass, due: time) {
+// RODCOMP, every second. `pulses` and `at` are the PIPA X count and time of the last pass's
+// reading.
+state rodcomp (vdgvert: Cmd, clicks_seen: int, mass: Mass, pulses: int, at: time, due: time) {
     // The crew's clicks since the last pass move the commanded rate.
     let clicks = $lm::rod_clicks();
     let cmd = saturate((vdgvert + RODSCALE * wrap(clicks - clicks_seen)) as Cmd);
 
-    let n = integrate(nav: nav);
-    let dt = elapsed(from: nav.at, to: n.at);
+    let p = $pipa::read();
+    let hdot = vertical(f: fix, p: p);
+    let dt = elapsed(from: at, to: p.at);
 
     // The acceleration that brings the rate to the command in TAUROD, along the thrust axis.
-    let afc = saturate(((cmd - n.hdot) * INV_TAU) as Accel) + LUNAR_G;
+    let afc = saturate(((cmd - hdot) * INV_TAU) as Accel) + LUNAR_G;
     // Lag compensation, from the acceleration the PIPA measured.
-    let measured = saturate((KPIP * wrap(n.pulses - nav.pulses) / dt) as Accel);
+    let measured = saturate((KPIP * counted(now: p.x, before: pulses) / dt) as Accel);
     let lagged = saturate((afc + (afc - measured) * LAG_TAU) as Accel);
     // Mass times acceleration, into the throttling range (Luminary clamps the acceleration to
     // MINFORCE / MASS .. MAXFORCE / MASS, the same thing).
@@ -159,14 +557,14 @@ state rodcomp (nav: Nav, vdgvert: Cmd, clicks_seen: int, mass: Mass, due: time) 
     // The propellant the last second burnt.
     let m = saturate(mass - (f / VE * dt) as Mass);
 
-    n60 = N60 { vh: saturate(n.vh as Rate), hdot: saturate(n.hdot as Rate), h: n.h };
     vdg = cmd;
     let open = $rcs::open();
     jets5 = open.ch5;
     jets6 = open.ch6;
+    gp = $att::gimbal_to_body(cdus: $imu::cdus());
 
     goto wait_until(time: due + 100cs) then goto rodcomp(
-        nav: n, vdgvert: cmd, clicks_seen: clicks, mass: m, due: due + 100cs);
+        vdgvert: cmd, clicks_seen: clicks, mass: m, pulses: p.x, at: p.at, due: due + 100cs);
 }
 
 // The abort program, which a failed check in P64 or P66 selects: it holds the throttle at about
@@ -199,6 +597,7 @@ type Fire  = $rcs::Torque;
 
 const PER_CYCLE: sp<B4, Hz> = 10.0Hz;
 const LEAD:      sp<B0, s> = ~0.2s;
+const HALF:      sp<B0> = 0.5;
 // P: 4 jets, a kick of 1.06 deg/s a firing; U and V: 2 jets, 0.46 deg/s. MAX_RATE is 2 deg/s,
 // and OVER and UNDER are it plus and less half a kick. BRAKE is 1/(2 · the kick's deg/s²).
 const P_BAND:    Angle = ~1.0deg;
@@ -216,7 +615,7 @@ const P_SLACK:   Turn  = ~0.53deg/s;
 const UV_RHC:    Turn  = ~1.0deg/s;
 const UV_SLACK:  Turn  = ~0.23deg/s;
 
-var commanded: Cdus = Cdus { x: 0.0rev, y: 0.0rev, z: 0.0rev };   // SERVICER's in P64, ROD's in P66
+var commanded: Cdus = Cdus { x: 0.0rev, y: 0.0rev, z: 0.0rev };   // GUILD's in P64, ROD's in P66
 var last_x: Angle = 0.0rev;   // DAP's: the last cycle's CDUs and time
 var last_y: Angle = 0.0rev;
 var last_z: Angle = 0.0rev;
@@ -231,11 +630,16 @@ var manual: bool = false;     // DAP's: whether the crew has steered, so the DAP
 var rate_p: Turn = 0.0rev/s;  // DAP's: the body rates, for the downlist
 var rate_q: Turn = 0.0rev/s;
 var rate_r: Turn = 0.0rev/s;
-// The jets the crew's isolation valves leave (channel 32), which the DAP fires with: SERVICER
-// reads them each pass and ROD each second, as Luminary's RCSMON does every 480 ms. Decoding them
+// The jets the crew's isolation valves leave (channel 32), which the DAP fires with: GUILD
+// reads them every 2 s and ROD each second, as Luminary's RCSMON does every 480 ms. Decoding them
 // in the DAP every cycle, or in a task of its own, would take ROD's wake past its second.
-var jets5: int = 0o377;       // SERVICER's in P64, ROD's in P66
+var jets5: int = 0o377;       // GUILD's in P64, ROD's in P66
 var jets6: int = 0o377;
+
+// The gimbal-to-body elements the DAP turns CDUs with, Luminary's GPMATRIX: GUILD and ROD work them out
+// each pass, as T4RUPT does every 480 ms, since the attitude changes slowly next to a DAP cycle.
+type Gp = $att::Gp;
+var gp: Gp = Gp { m11: 0.0, m21: ~0.99994, m31: 0.0, m22: 0.0, m32: ~0.99994 };   // GUILD's in P64, ROD's in P66
 
 sub decide(e: Angle, w: Turn, over: Turn, under: Turn, brake: Gain, band: Angle) -> Fire {
     if w > over {
@@ -325,16 +729,18 @@ task DAP (every: 10cs, timer: Timer::T5) {
             $rcs::off();
             return;
         }
-        let m = $att::gimbal_to_body(cdus: c);
+        let m = gp;
         let d = $att::to_body(m: m, d: Cdus { x: wrap(c.x - before.x), y: wrap(c.y - before.y), z: wrap(c.z - before.z) });
         let wp = saturate((d.p * PER_CYCLE) as Turn);
-        let du: Angle = d.q / 2 + d.r / 2;   // U and V: body Y and Z turned 45°, halved
-        let dv: Angle = d.r / 2 - d.q / 2;
-        let wu = saturate((du * PER_CYCLE) as Turn);
-        let wv = saturate((dv * PER_CYCLE) as Turn);
+        let wq = saturate((d.q * PER_CYCLE) as Turn);
+        let wr = saturate((d.r * PER_CYCLE) as Turn);
+        let hq: Turn = (wq * HALF) as Turn;   // U and V: body Y and Z turned 45°, halved
+        let hr: Turn = (wr * HALF) as Turn;
+        let wu: Turn = hr + hq;
+        let wv: Turn = hr - hq;
         rate_p = wp;
-        rate_q = saturate((d.q * PER_CYCLE) as Turn);
-        rate_r = saturate((d.r * PER_CYCLE) as Turn);
+        rate_q = wq;
+        rate_r = wr;
         if $lm::rhc_out() {
             steer(c: c, wp: wp, wu: wu, wv: wv);
             return;
@@ -350,8 +756,10 @@ task DAP (every: 10cs, timer: Timer::T5) {
         if not fired_p {
             p = decide(e: e.p, w: wp, over: P_OVER, under: P_UNDER, brake: P_BRAKE, band: P_BAND);
         }
-        let eu: Angle = e.q / 2 + e.r / 2;
-        let ev: Angle = e.r / 2 - e.q / 2;
+        let eq: Angle = (e.q * HALF) as Angle;
+        let er: Angle = (e.r * HALF) as Angle;
+        let eu: Angle = er + eq;
+        let ev: Angle = er - eq;
         if not fired_u {
             u = decide(e: eu, w: wu, over: UV_OVER, under: UV_UNDER, brake: UV_BRAKE, band: UV_BAND);
         }
@@ -363,8 +771,8 @@ task DAP (every: 10cs, timer: Timer::T5) {
 }
 
 
-program P64 (number: 64, abort: SAFE) { SERVICER, DAP }
-program P66 (number: 66, abort: SAFE) { ROD, DAP }
+program P64 (number: 64, abort: SAFE) { SERVICER, LRREAD, GUILD, DAP }
+program P66 (number: 66, abort: SAFE) { SERVICER, LRREAD, ROD, DAP }
 program SAFE (number: 71) { SAFING }
 
 // What the DAP puts on the LM descent list (semantics 9.5), a word each: the attitude it holds
@@ -386,17 +794,18 @@ const FT_PER_M:    sp<B2>      = ~3.28084;      // XXXXX ft
 
 // V06 N60 and V16 N60, as Luminary's noun 60: R1 the horizontal rate, R2 the altitude rate, both
 // in tenths of a ft/s, R3 the altitude in feet. N63 is Luminary's too, less R1, the landing
-// radar's altitude less navigation's, which is blank: there's no radar update yet.
+// radar's altitude less navigation's, which is blank: SERVICER doesn't keep it.
 sub noun(number: $dsky::NounNumber) -> bool {
-    let n = n60;
+    let n = fix;
     if number == 60 {
-        $dsky::set(register: 1, value: Some((n.vh * TENTHS_FT_S) as $dsky::Digits));
+        // From LRREAD, once a second: up to 1 s behind the last pass.
+        $dsky::set(register: 1, value: Some((vh * TENTHS_FT_S) as $dsky::Digits));
     } else if number == 63 {
         $dsky::set(register: 1, value: None);
     } else {
         return $dsky::standard(number: number);
     }
-    $dsky::set(register: 2, value: Some((n.hdot * TENTHS_FT_S) as $dsky::Digits));
+    $dsky::set(register: 2, value: Some((saturate(n.hdot as Rate) * TENTHS_FT_S) as $dsky::Digits));
     $dsky::set(register: 3, value: Some(((n.h / 1m) as sp<B14> * FT_PER_M) as $dsky::Digits));
     return true;
 }

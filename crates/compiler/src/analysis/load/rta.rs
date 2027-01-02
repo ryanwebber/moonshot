@@ -811,7 +811,8 @@ impl Check<'_> {
         }
         let nj = self.lir.jobs.len();
         let limit = item.limit.map_or(LIMIT, |l| u64::from(l.cs()) * CS);
-        // The roots that can run with it, and the most background of a program it's in.
+        // The roots that can run with it, and the most background of a program it's in. Every
+        // set it's in at once, not one program's: a select in the window brings the next one's.
         let mut with: Vec<usize> = sets
             .iter()
             .filter(|(s, _)| s.contains(&item.root))

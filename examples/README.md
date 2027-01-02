@@ -104,14 +104,19 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
   Luminary's NEEDLER drives them: an error in body axes each DAP cycle, limited to ±42 deg, the
   needles as an output with one writer, and `needles` in `expect-world:`, which checks what they
   show against the world's attitude.
-- [p66.moon](p66.moon): a first P66 after Luminary's RODCOMP, in scalars: P64 hands over on a
-  ROD click in ATT HOLD, and every second the job moves the commanded rate by the clicks,
-  navigates from the PIPA, and commands the throttle, all through the stdlib's `$lm`, `$pipa`
-  and `$dps::set_thrust`; noun 60 is a `var` with a writer in each program, since they never
-  run together, and the crew sees it with V06 N60 or N63 through the `noun` hook; V37 selects
-  P64 or P66, at most once each 30 s after any select (one keyed sooner waits); flown in the
-  harness's world, outside the rope, with the crew's switches as `// input:` lines, the keys as
-  `// keys:` and the LM's true rate and altitude checked by `// expect-world:`. Both
+- [p66.moon](p66.moon): a first P66 after Luminary's RODCOMP beside servicer.moon's navigation:
+  both programs list SERVICER, which navigates every 2 s from the pad state vector, the PIPAs and
+  the landing radar, and LRREAD, which reads the radar, so a select goes on navigating through
+  the handover. P64 hands over on a ROD click in ATT HOLD, and every second ROD moves the
+  commanded rate by the clicks, brings SERVICER's vertical rate up to date from the PIPA, and
+  commands the throttle, all through the stdlib's `$lm`, `$pipa` and `$dps::set_thrust`.
+  SERVICER, P64's GUILD and ROD run above the DSKY job, so the load check bounds each within its
+  period while keys wait behind them; the crew sees noun 60 with V06 N60 or N63 through the
+  `noun` hook; V37 selects P64 or P66, at most once each 30 s after any select (one keyed
+  sooner waits). Flown in the harness's world, outside the rope, from a pad state vector 1200 ft
+  high, with the crew's switches as `// input:` lines, the keys as `// keys:`, and
+  `// expect-world:` checking the LM's true rate and altitude and that the radar brought the
+  rope's position and velocity to the world's by 40 s. Both
   programs list the DAP, a T5 task that reads the CDUs (`$imu::task_cdus`), works out the
   attitude error and rate in body axes, and fires whole 100 ms cycles of yaw, U and V jets by a
   phase-plane law, holding the attitude guidance commands against a CoG offset: `holds` and
