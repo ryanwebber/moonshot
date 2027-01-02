@@ -1185,6 +1185,84 @@ fn p66_selects_hold_the_dap_at_most_one_stretch() {
         "a DAP run {worst} mct late, over the load check's response {response}"
     );
 }
+
+/// DOWNRUPT over examples/p66's whole flight in its test build: yaAGC requests it every 20 ms
+/// (1706 mct, from cycle 0), and a request still pending when the next comes merges with it, so
+/// that period's word pair is never written and NASSP's telemetry sends the last one again. The
+/// DAP is one T5 task of up to 2276 mct, longer than the period, so a request that comes as it
+/// starts is lost: 131 of 3258 periods (4%), every 5th period (the DAP's 10 cs) from 14 s to 26 s
+/// as their phases drift, and a few elsewhere. The load check's bound (over 20 ms) says this can
+/// happen; this test bounds how much: at most 5% of the periods, no two within 5 periods (100 ms)
+/// of each other, and every pair that is sent within the load check's latency bound.
+/// docs/nassp.md's gap 12 has the cause and what cutting it would cost.
+#[test]
+fn p66_downlist_loses_at_most_one_pair_in_five() {
+    use compiler::analysis::load::Bound;
+    let Some(toolchain) = locate_toolchain() else { return };
+    let name = "p66_downrupt";
+    let (relative, test_relative) = ("examples/p66.moon", "examples/p66.test.moon");
+    let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
+    let test = std::fs::read_to_string(Path::new(REPO_ROOT).join(test_relative)).unwrap();
+    let plan = TestPlan::parse(&Path::new(REPO_ROOT).join(test_relative), &test).unwrap();
+    let compilation = moonshot::compile_test_source(relative, &source, (test_relative, &test), moonshot::Options::default());
+    let latency = &compilation.load().expect("the load check ran").responses.alarms.latency;
+    let down = latency
+        .iter()
+        .find(|l| l.rupt == compiler::interface::Rupt::Down)
+        .expect("DOWNRUPT's latency");
+    let (Bound::Met(bound) | Bound::Over(bound)) = down.bound else {
+        panic!("DOWNRUPT's latency: {down:?}")
+    };
+    let bound = bound.div_ceil(3);
+    let dir = WorkDir::new(name).unwrap();
+    let pad = compilation.pad_load(&plan.pad).unwrap();
+    let script = plan.script().expect("it runs").loaded(pad).point("DODOWNTM");
+    let rope = toolchain
+        .assemble(compilation.assembly().expect("it compiled"), &dir, name)
+        .unwrap();
+    let observation = YaAgc::new(toolchain.clone())
+        .run(&rope, &script)
+        .unwrap_or_else(|e| panic!("{e:#}"));
+    plan.check_run(&observation).unwrap_or_else(|e| panic!("{e}"));
+    let period = harness::oracle::cycles(1.0) / 50;
+    // Each DODOWNTM as its request's period and its latency.
+    let runs: Vec<(u64, u64)> = observation
+        .hits
+        .iter()
+        .filter(|h| h.label == "DODOWNTM")
+        .map(|h| (h.cycle / period, h.cycle % period))
+        .collect();
+    let (first, last) = (runs[0].0, runs[runs.len() - 1].0);
+    let lost: Vec<u64> = (first..=last).filter(|k| !runs.iter().any(|r| r.0 == *k)).collect();
+    let mut sorted: Vec<u64> = runs.iter().map(|r| r.1).collect();
+    sorted.sort_unstable();
+    let worst = sorted[sorted.len() - 1];
+    eprintln!(
+        "{} DOWNRUPTs, {} periods lost: latency least {}, median {}, 99th percentile {}, worst {worst} mct; \
+         the load check's bound {bound}, of {period}",
+        runs.len(),
+        lost.len(),
+        sorted[0],
+        sorted[sorted.len() / 2],
+        sorted[sorted.len() * 99 / 100]
+    );
+    assert!(
+        lost.len() * 20 <= runs.len(),
+        "{} of {} periods with no word pair: {lost:?}",
+        lost.len(),
+        runs.len()
+    );
+    let close = lost.windows(2).find(|w| w[1] - w[0] < 5);
+    assert!(
+        close.is_none(),
+        "word pairs lost in periods {close:?}, within 5 of each other: {lost:?}"
+    );
+    assert!(
+        worst <= bound,
+        "a DOWNRUPT {worst} mct late, over the load check's bound {bound}"
+    );
+}
+
 /// For code with no branches or calls (so `wrap`, which has no check) but the yield at entry, the LIR's static cost
 /// (each instruction once, as the `--dump=lir` header gives it) is exactly how long it runs. This checks the ISA table's costs
 /// against yaAGC: from `main`'s entry to `ENDOFJOB`, where its `done` goes, is `main`.

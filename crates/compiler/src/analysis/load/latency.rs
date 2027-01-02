@@ -16,7 +16,8 @@
 //! A handler's `late:` (runtime/interface.moon) is the most the runtime lets it be late: past it,
 //! E1011. DOWNRUPT has none: it comes every 20 ms whatever the program does, and a request still
 //! pending when the next comes is lost with its downlist word pair, which costs telemetry, not
-//! the flight. The report says when that can happen.
+//! the flight. The report says when that can happen. The bound is pessimistic; what a flight
+//! actually loses is measured in yaAGC (programs.rs's p66_downlist_loses_at_most_one_pair_in_five).
 
 use super::alarms::{at_background, ms};
 use super::rta::{State, counters_in, solve};
