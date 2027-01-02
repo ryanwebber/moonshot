@@ -371,10 +371,10 @@ The cycle counting from phases 0 and 1 grows into the analysis in section 12.
 - [x] Every test that runs on yaAGC also checks measured ≤ static for every segment it reached.
       This now runs automatically, not as a separate test (`moonshot::timing::check`, on every
       run in `crates/moonshot/tests/common`).
-- [ ] The report for 16.5 shows numbers that a hand count of the generated listing agrees with.
-      Not done for 16.5: hand counts are checked only for small programs
-      (`crates/compiler/src/analysis/wcet/tests.rs`), and every run of 16.5 checks its measured
-      times against the report's.
+- [x] The report for 16.5 shows numbers that a hand count of the generated listing agrees with
+      ([hand-count.md](hand-count.md): the dispatch, rod_hold's pass, the wake, READ_RADAR's run,
+      the P66 load and both responses, to the MCT; the count found SLEEPJOB and T3RUPT short of
+      SETT3's wrap, now measured by costs.rs).
 - [x] A program built to overload, with an undeclared background load, fails to compile, and the
       message says by how much (`tests/programs/err_overload.moon`, E1006).
 

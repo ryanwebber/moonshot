@@ -157,6 +157,8 @@ extern fn $runtime::interpret() {
     interrupts: releases, writes: [A, L], interp,
 }
 
+// costs.rs measures it in programs with a task; with no task its path can be 12 mct more, which
+// no test shows yet (docs/hand-count.md).
 extern fn $runtime::sleep_until(t: time) {
     label: SLEEPJOB, cost: 185mct + 54mct * timers + 52mct * interpreting, contexts: [job],
     interrupts: releases, pass: { t: AL }, sleeps, writes: [A, L],
