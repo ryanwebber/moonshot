@@ -1,4 +1,4 @@
-error[E1008]: task FAST's response is over its every of 5 cs by 3375 mct
+error[E1008]: task FAST's response is over its every of 5 cs by 3117 mct
  --> tests/programs/err_task_overrun.moon:4:1
   |
 4 | task FAST (every: 5cs) {

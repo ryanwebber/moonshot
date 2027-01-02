@@ -36,7 +36,7 @@ task PAIR (every: 4cs) {
     }
 }
 
-task WATCH (every: 2cs) {
+task WATCH (every: 1cs) {
     sub run() {
         var expected: time = 16386cs;
         if runs == 0 {

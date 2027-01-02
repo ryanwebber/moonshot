@@ -200,6 +200,15 @@ pub enum Symbol {
     /// a bank and an address in its window, go to FBANK and Z, and the old ones come back in
     /// A and L.
     Fbank,
+    /// A task's end save, inline in its `run` (docs/runtime.md, the scheduler): the interrupt
+    /// context's save-pending word `JSAVE` (`JSAVE +0`, the program's) holds the routine's CADR
+    /// while it runs, with the EBANK in `SAVEB`; `SVREDO` is +0 but while `REDOSAVS` redoes the
+    /// routine, when its end goes back by `SWRETURN`. Only the compiler's end save names them.
+    Jsave,
+    Saveb,
+    Svredo,
+    /// The erasable-bank register.
+    Ebank,
 }
 
 /// Whether a symbol names code (for `TC`) or an erasable word (for `XCH`, `CA`, …).
@@ -210,7 +219,7 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 90] = [
+    pub const ALL: [Symbol; 94] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Assrtval,
@@ -301,6 +310,10 @@ impl Symbol {
         Symbol::Intpret,
         Symbol::Ovfind,
         Symbol::Fbank,
+        Symbol::Jsave,
+        Symbol::Saveb,
+        Symbol::Svredo,
+        Symbol::Ebank,
     ];
 
     /// The name in the assembly.
@@ -397,6 +410,10 @@ impl Symbol {
             Symbol::Intpret => "INTPRET",
             Symbol::Ovfind => "OVFIND",
             Symbol::Fbank => "FBANK",
+            Symbol::Jsave => "JSAVE",
+            Symbol::Saveb => "SAVEB",
+            Symbol::Svredo => "SVREDO",
+            Symbol::Ebank => "EBANK",
         }
     }
 
@@ -409,12 +426,22 @@ impl Symbol {
     /// each transfer between them far itself; a write to it from `@asm` would jump into another.
     /// Not `RESUMEGO`, which only an `exit`'s dispatch may end in. Not `INTPRET`, whose
     /// interpretive code `@asm` can't write, nor `VAGREE`, which only interpretive code reaches,
-    /// nor `SPSIN` and `SPCOS`, which `sin` and `cos` call under the `INHINT` they need.
+    /// nor `SPSIN` and `SPCOS`, which `sin` and `cos` call under the `INHINT` they need, nor the
+    /// words of a task's end save, which the restart path reads.
     #[must_use]
     pub const fn in_asm(self) -> bool {
         !matches!(
             self,
-            Symbol::Fbank | Symbol::Resumego | Symbol::Intpret | Symbol::Vagree | Symbol::Spsin | Symbol::Spcos
+            Symbol::Fbank
+                | Symbol::Resumego
+                | Symbol::Intpret
+                | Symbol::Vagree
+                | Symbol::Spsin
+                | Symbol::Spcos
+                | Symbol::Jsave
+                | Symbol::Saveb
+                | Symbol::Svredo
+                | Symbol::Ebank
         )
     }
 
@@ -450,7 +477,11 @@ impl Symbol {
             | Symbol::Cduycmd
             | Symbol::Cduzcmd
             | Symbol::Pinarg
-            | Symbol::Pinval => SymbolKind::Erasable,
+            | Symbol::Pinval
+            | Symbol::Jsave
+            | Symbol::Saveb
+            | Symbol::Svredo
+            | Symbol::Ebank => SymbolKind::Erasable,
             _ => SymbolKind::Code,
         }
     }
@@ -488,7 +519,7 @@ pub const FAILREG: &str = Symbol::Failreg.name();
 /// word is the runtime's `LST1` (docs/runtime.md section 2). yaYUL doesn't stop a program running
 /// past it: it warns, and puts every word past 01377 at 01377. The harness checks `END-UE` in the
 /// assembled runtime is the start here.
-pub const PROGRAM_ERASABLE: std::ops::Range<u16> = 0o271..0o1400;
+pub const PROGRAM_ERASABLE: std::ops::Range<u16> = 0o272..0o1400;
 
 /// The switched erasable banks a program's workspaces can go in (proposal memory, 4.6): each
 /// bank, the yaYUL address of the first of its words the program has, and how many it has. That
@@ -517,7 +548,7 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// usage table counts them (not the bugger word after a bank's last): it fills each from the
 /// bank's start. Every program test checks a compiled program's banks against the table, these
 /// included.
-pub const RUNTIME_FIXED: [u32; 5] = [1002, 948, 956, 894, 1018];
+pub const RUNTIME_FIXED: [u32; 5] = [1002, 949, 956, 894, 1021];
 
 /// The runtime's banks that need the superbank bit, and the words of each it takes: pinball's
 /// (runtime/pinball/pinball.agc), 40 and 41, and 42, the job-context code reached by `SUPCALL`

@@ -1,5 +1,5 @@
 // world: altitude 1000m, rate 1 -2 0.5 deg/s
-// expect-world: holds 0 10 0 deg within 1.2 deg from 4s, needles 0 10 0 deg within 1 deg from 1s, jet-time 3.5 .. 7.5 s
+// expect-world: holds 0 10 0 deg within 1.2 deg from 4s, needles 0 10 0 deg within 1 deg from 1s, jet-time 3.5 .. 8 s
 //
 // The DAP (docs/nassp.md gap 1a) against the harness's world: the LM starts level, turning at
 // 1, -2 and 0.5 deg/s, and guidance (MAIN) commands it 10 deg about the inner gimbal at once.
@@ -16,9 +16,9 @@
 // the law's margin, so firing again on a stale rate chatters. DEADBAND is the P axis's: U and V
 // each turn the LM about an axis at 45° to Y and Z, so half the pitch or roll error is theirs.
 //
-// Stated bounds: within 1.2 deg of the commanded attitude from 4 s on, with 3.5 to 7.5 jet-s in
-// the 9 s run (about 0.16 kg of RCS propellant a jet-second). 4.65 is measured, and 5.5, 6.0, 6.5
-// or 6.7 in the test's other builds, or with MAIN's select up to 1000 loop turns later: the total
+// Stated bounds: within 1.2 deg of the commanded attitude from 4 s on, with 3.5 to 8 jet-s in
+// the 9 s run (about 0.16 kg of RCS propellant a jet-second). 4.65 is measured, and 5.5 to 7.6
+// in the test's other builds, or with MAIN's select up to 1000 loop turns later: the total
 // is a step function of when the DAP's cycles fall, as a decision either side of its threshold
 // fires or skips a whole 100 ms, and that firing changes the ones after it. From rest at the
 // commanded attitude the limit cycle costs about 9 jet-s a minute, 1.5 kg.

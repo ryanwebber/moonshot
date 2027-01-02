@@ -11,7 +11,7 @@
 // roots and passes. The radar has data from its first sample, but rod_hold's first cycle comes
 // before it, so FAILREG's first code is ALM_RADAR_DATA_BAD, and its second too if a restart reruns
 // that cycle: CHECK checks the first and clears both (a third can't come, as each run restarts
-// once). CHECK's polls take P66's load over its limit.
+// once).
 // input: 8cs 16 00040
 // input: 9cs 16 00000
 // input: 11cs 16 00040
@@ -29,7 +29,6 @@
 // input: 29cs 16 00040
 // input: 30cs 16 00000
 // expect: THRUST = 2137
-// expect-timing: E1006
 // restart-at: ROD_GUIDANCE::rod_hold.body, hit 2    # the command worked out, the thrust set
 // restart-at: ROD_GUIDANCE::rod_hold.save, hit 3, after 3 cycles    # mid save: the next cycle
 // restart-at: READ_RADAR.run.save, hit 3    # a sample mid save

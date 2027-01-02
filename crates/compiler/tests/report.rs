@@ -130,10 +130,10 @@ fn text() {
             it can be 0..32766, and `int` holds -16383..16383
           main.moon:12:12 in f: overflow in `x + y + q + r + w + n` (alarm 03001)
             it can be 0..16483, and `int` holds -16383..16383
-        Erasable: 42 of 583 words, 76 before overlay (−45%): 19 in workspaces, 22 for the scheduler, 0 for vars and their working copies, 1 for tests
+        Erasable: 42 of 582 words, 76 before overlay (−45%): 19 in workspaces, 22 for the scheduler, 0 for vars and their working copies, 1 for tests
           MAIN: 23 words: 14 in workspaces (states 1 of 1, subs 13 of 21), 9 for the scheduler, 0 for working copies
           DSKY: 17 words: 8 in workspaces (states 5 of 9, subs 7 of 22), 9 for the scheduler, 0 for working copies
-        Fixed: 424 of 27700 words of code, in 1 bank (05 424); 23 in bank 03 for the tables (106 left), 43 in bank 02 (24 left)
+        Fixed: 424 of 27696 words of code, in 1 bank (05 424); 23 in bank 03 for the tables (106 left), 43 in bank 02 (24 left)
           bank 05: 424 of 1023: the fresh start 1, MAIN 166 (2 states, 2 subs), DSKY 246 (4 states, 7 subs), constants 4, CADRs 7
         Timing (MCT; 1 MCT = 11.72 µs):
           job MAIN
@@ -206,9 +206,9 @@ fn json() {
           "removed": 5,
           "returns": [],
           "quiet_loops": [],
-          "erasable": {"workspaces": 19, "before_overlay": 53, "scheduler": 22, "vars": 0, "tests": 1, "spsin": 0, "available": 583, "switched": [], "by_root": [{"root": "MAIN", "ebank": null, "workspaces": 14, "states": {"words": 1, "before_overlay": 1}, "subs": {"words": 13, "before_overlay": 21}, "scheduler": 9, "copies": 0}, {"root": "DSKY", "ebank": null, "workspaces": 8, "states": {"words": 5, "before_overlay": 9}, "subs": {"words": 7, "before_overlay": 22}, "scheduler": 9, "copies": 0}], "by_program": []},
+          "erasable": {"workspaces": 19, "before_overlay": 53, "scheduler": 22, "vars": 0, "tests": 1, "spsin": 0, "available": 582, "switched": [], "by_root": [{"root": "MAIN", "ebank": null, "workspaces": 14, "states": {"words": 1, "before_overlay": 1}, "subs": {"words": 13, "before_overlay": 21}, "scheduler": 9, "copies": 0}, {"root": "DSKY", "ebank": null, "workspaces": 8, "states": {"words": 5, "before_overlay": 9}, "subs": {"words": 7, "before_overlay": 22}, "scheduler": 9, "copies": 0}], "by_program": []},
           "pad": [],
-          "fixed": {"banks": [{"bank": "05", "words": 424, "room": 1023, "parts": [{"part": "the fresh start", "words": 1, "states": 0, "subs": 0}, {"part": "MAIN", "words": 166, "states": 2, "subs": 2}, {"part": "DSKY", "words": 246, "states": 4, "subs": 7}], "constants": 4, "cadrs": 7, "far_pairs": 0}], "far_calls": 0, "far_gotos": 0, "tables": 23, "tables_left": 106, "bank02": 43, "bank02_left": 24, "available": 27700},
+          "fixed": {"banks": [{"bank": "05", "words": 424, "room": 1023, "parts": [{"part": "the fresh start", "words": 1, "states": 0, "subs": 0}, {"part": "MAIN", "words": 166, "states": 2, "subs": 2}, {"part": "DSKY", "words": 246, "states": 4, "subs": 7}], "constants": 4, "cadrs": 7, "far_pairs": 0}], "far_calls": 0, "far_gotos": 0, "tables": 23, "tables_left": 106, "bank02": 43, "bank02_left": 24, "available": 27696},
           "interpreter": {"regions": 0, "deepest": 0, "limit": 34, "at": null},
           "timing": {"jobs": [{"job": "MAIN", "segments": [{"what": "state main, dispatched", "wcet": 437, "worst": "dispatch 156 + 54 + AGREE 20 + 25 + AGREE 20 + 15 + LIMIT 13 + 59 + LIMIT 13 + 2 + CHKFAIL 60"}, {"what": "state MAIN.start, dispatched", "wcet": 311, "worst": "dispatch 156 + 3 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29"}]}, {"job": "DSKY", "segments": [{"what": "state DSKY.start, dispatched", "wcet": 1079, "worst": "dispatch 156 + 16 + PINJKEY 700 + 48 + OWNWORD 21 + 2 + SAVE 54 + 11 + SWRETURN 42 + OWNWORD 29"}, {"what": "state DSKY.show, dispatched", "wcet": 3352, "worst": "dispatch 156 + 20 + PINSTD 164 + 53 + PINSHOW 2800 + 7 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29"}, {"what": "state DSKY.answer, dispatched", "wcet": 452, "worst": "dispatch 156 + 47 + OPERERR 90 + 7 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29"}, {"what": "state change_program, dispatched", "wcet": 355, "worst": "dispatch 156 + 12 + OPERERR 90 + 5 + ENDOFJOB 92"}]}], "tasks": [], "subs": [{"what": "sub f", "wcet": 868, "worst": "13 + LIMIT 13 + 2 + CHKFAIL 60 + 25 + AGREE 20 + 16 + LIMIT 13 + 2 + CHKFAIL 60 + 7 + LIMIT 13 + 14 + CHKFAIL 60 + 12 + CHKFAIL 60 + 4 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 6 + LIMIT 13 + 2 + CHKFAIL 60 + 9"}, {"what": "sub $tests::exit_with", "wcet": 8, "worst": "8"}, {"what": "sub $dsky::standard", "wcet": 198, "worst": "13 + PINSTD 164 + 21"}, {"what": "sub $dsky::oper_err", "wcet": 104, "worst": "9 + OPERERR 90 + 5"}, {"what": "sub $pinball::next", "wcet": 739, "worst": "13 + PINJKEY 700 + 26"}, {"what": "sub $pinball::show", "wcet": 2820, "worst": "14 + PINSHOW 2800 + 6"}, {"what": "sub noun", "wcet": 215, "worst": "17 + PINSTD 164 + 34"}, {"what": "sub load", "wcet": 12, "worst": "12"}, {"what": "sub verb", "wcet": 12, "worst": "12"}], "longest_inhibited": {"what": "in DSKY.start", "wcet": 160, "worst": "1 + OWNWORD 21 + 2 + SAVE 54 + 11 + SWRETURN 42 + OWNWORD 29"}, "inhibited": [{"what": "in MAIN.start", "wcet": 153, "worst": "1 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29", "rupt_lock_margin": 2311}, {"what": "in DSKY.start", "wcet": 160, "worst": "1 + OWNWORD 21 + 2 + SAVE 54 + 11 + SWRETURN 42 + OWNWORD 29", "rupt_lock_margin": 2304}, {"what": "in DSKY.show", "wcet": 153, "worst": "1 + OWNWORD 21 + 2 + SAVE 54 + 4 + SWRETURN 42 + OWNWORD 29", "rupt_lock_margin": 2311}, {"what": "in DSKY.answer", "wcet": 157, "worst": "1 + OWNWORD 21 + 2 + SAVE 54 + 8 + SWRETURN 42 + OWNWORD 29", "rupt_lock_margin": 2307}], "never_released": []},
           "load": {"programs": [{"name": "P00", "limit": 100, "background": 0, "total": 22.5, "interrupt": 14.0, "interrupts": 14.0, "busy": 709, "roots": [{"name": "MAIN", "kind": "job", "how": "586 mct a start", "share": 0.0}, {"name": "DSKY", "kind": "job", "how": "1305 mct a key each 100 cs (8 at 20 cs) or lights each 500 cs, 4501 a round each 96 cs", "share": 8.6}]}], "blocking": 160, "responses": [{"name": "MAIN", "release": "start", "mct": 11009, "over": false, "limit": null, "steps": null}], "stretch": 160, "handler": 263, "watch": {"job": "DSKY", "mct": 4324}, "latency": [{"name": "T5RUPT", "mct": 406, "over": false, "late": null, "drops": null}, {"name": "T3RUPT", "mct": 468, "over": false, "late": 10240, "drops": null}, {"name": "T4RUPT", "mct": 540, "over": false, "late": 10240, "drops": null}, {"name": "DOWNRUPT", "mct": 803, "over": false, "late": null, "drops": 1706}], "findings": []},
@@ -233,10 +233,10 @@ fn example_16_1() {
         Checks remaining: 1 (2 removed)
           time_to_ground.moon:21:12 in time_to_ground: quotient in `saturate(h / -hdot)` (saturates)
             it can be -536870910..536870910, and `int` holds -16383..16383
-        Erasable: 41 of 583 words, 73 before overlay (−44%): 18 in workspaces, 22 for the scheduler, 0 for vars and their working copies, 1 for tests
+        Erasable: 41 of 582 words, 73 before overlay (−44%): 18 in workspaces, 22 for the scheduler, 0 for vars and their working copies, 1 for tests
           MAIN: 22 words: 13 in workspaces (states 2 of 2, subs 11 of 17), 9 for the scheduler, 0 for working copies
           DSKY: 17 words: 8 in workspaces (states 5 of 9, subs 7 of 22), 9 for the scheduler, 0 for working copies
-        Fixed: 420 of 27700 words of code, in 1 bank (05 420); 23 in bank 03 for the tables (106 left), 43 in bank 02 (24 left)
+        Fixed: 420 of 27696 words of code, in 1 bank (05 420); 23 in bank 03 for the tables (106 left), 43 in bank 02 (24 left)
           bank 05: 420 of 1023: the fresh start 1, MAIN 159 (2 states, 3 subs), DSKY 246 (4 states, 7 subs), constants 7, CADRs 7
         Timing (MCT; 1 MCT = 11.72 µs):
           job MAIN
@@ -549,14 +549,14 @@ fn shows_each_task_and_stretch_margin_to_the_rupt_lock() {
             .iter()
             .any(|s| s.what == longest.what && s.wcet == longest.wcet)
     );
-    // In the JSON, as a tool reads it: 631 mct is 131 ms under the 139 ms a task can run, 11861 mct; a stretch is held to 2464.
+    // In the JSON, as a tool reads it: 545 mct is 132 ms under the 139 ms a task can run, 11861 mct; a stretch is held to 2464.
     let json = json::parse(&report.json()).expect("the report's JSON");
     let timing = &json["timing"];
     let sample = timing["tasks"].iter().find(|t| t["what"].as_str() == Some("task SAMPLE"));
     let sample = sample.expect("SAMPLE's run");
     assert_eq!(
         (sample["wcet"].as_u64(), sample["rupt_lock_margin"].as_u64()),
-        (Some(631), Some(11230))
+        (Some(545), Some(11316))
     );
     let stretches: Vec<(&str, u64, u64)> = timing["inhibited"]
         .iter()
@@ -640,16 +640,16 @@ fn lists_each_pad_number_and_takes_its_range_from_its_type() {
     assert_eq!(
         pad,
         [
-            "nav.position[0] 271 2 dp<B24, m> B24 \"m\" []",
-            "nav.position[1] 273 2 dp<B24, m> B24 \"m\" []",
-            "nav.position[2] 275 2 dp<B24, m> B24 \"m\" []",
-            "nav.at 277 2 dp<B28, cs> B28 \"cs\" []",
-            "k 301 1 int B14 \"\" [MAIN]",
+            "nav.position[0] 272 2 dp<B24, m> B24 \"m\" []",
+            "nav.position[1] 274 2 dp<B24, m> B24 \"m\" []",
+            "nav.position[2] 276 2 dp<B24, m> B24 \"m\" []",
+            "nav.at 300 2 dp<B28, cs> B28 \"cs\" []",
+            "k 302 1 int B14 \"\" [MAIN]",
         ]
     );
     assert_eq!(
         c.pad_addresses(),
-        [("GV0001".to_string(), 0o271), ("GV0002".to_string(), 0o301)]
+        [("GV0001".to_string(), 0o272), ("GV0002".to_string(), 0o302)]
     );
     let text = report.text();
     let section = &text[text.find("Pad load").expect("a Pad load section")..];
@@ -657,13 +657,13 @@ fn lists_each_pad_number_and_takes_its_range_from_its_type() {
         section.lines().take(3).collect::<Vec<_>>(),
         [
             "Pad load: 9 words, unswitched; PROGINIT, fresh starts and restarts leave them",
-            "  nav.position[0]  E0,1671 (EMEM 0271)  2 words  dp<B24, m>   read only",
-            "  nav.position[1]  E0,1673 (EMEM 0273)  2 words  dp<B24, m>   read only",
+            "  nav.position[0]  E0,1672 (EMEM 0272)  2 words  dp<B24, m>   read only",
+            "  nav.position[1]  E0,1674 (EMEM 0274)  2 words  dp<B24, m>   read only",
         ]
     );
     json::parse(&report.json()).expect("the report's JSON parses");
     assert!(report.json().contains(
-        r#"{"name": "k", "address": 193, "ebank": 0, "offset": 193, "words": 1, "type": "int", "scale": 14, "unit": "", "writers": ["MAIN"], "copy": "#
+        r#"{"name": "k", "address": 194, "ebank": 0, "offset": 194, "words": 1, "type": "int", "scale": 14, "unit": "", "writers": ["MAIN"], "copy": "#
     ));
 }
 
@@ -695,15 +695,15 @@ fn a_pad_load_is_the_words_of_each_value_at_its_address() {
     assert_eq!(
         load(&[site, ("k", "-2")]),
         Ok(vec![
-            (0o271, 0o77777),
-            (0o272, 0o77747),
-            (0o273, 0o00001),
-            (0o274, 0o00000),
-            (0o275, 0),
+            (0o272, 0o77777),
+            (0o273, 0o77747),
+            (0o274, 0o00001),
+            (0o275, 0o00000),
             (0o276, 0),
             (0o277, 0),
-            (0o300, 0o144),
-            (0o301, 0o77775),
+            (0o300, 0),
+            (0o301, 0o144),
+            (0o302, 0o77775),
         ])
     );
     assert_eq!(

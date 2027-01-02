@@ -1,4 +1,4 @@
-error[E0818]: the program needs 591 words of erasable, and it has 583
+error[E0818]: the program needs 591 words of erasable, and it has 582
    --> tests/programs/err_erasable_jobs.moon:297:7
     |
 297 | state s (

@@ -678,14 +678,28 @@ fn save(routine: Label, row: Row, then: Operand, span: Span) -> [Item; 10] {
     ]
 }
 
-/// A task's end save (proposal jobs-and-scheduler, 4.3): already in an interrupt, so with no
-/// `INHINT` and no own word to test, `SAVE` marks the interrupt context's save pending, `JSAVE
-/// +0`, runs `routine` and clears it. Then `TASKOVER` ends the run, or the T5 task's `T5OVER`.
-fn end_save(routine: Label, over: Symbol, span: Span) -> [Item; 4] {
+/// A task's end save (proposal jobs-and-scheduler, 4.3), inline: already in an interrupt, so with
+/// no `INHINT` and no own word to test, one `TS` of the routine's CADR marks the interrupt
+/// context's save pending, `JSAVE +0`, with the EBANK in `SAVEB` as `SAVE` would keep it, and the
+/// routine follows. It saves `SAVE` and `SWRETURN`, some 85 MCT a run, where a job's save can't:
+/// a job's routine runs under `INHINT` between its own-word tests, in the scheduler's banks.
+fn end_save(routine: Label, span: Span) -> [Item; 4] {
     [
+        insn(Op::Ca, Operand::Runtime(Symbol::Ebank), span),
+        insn(Op::Ts, Operand::Runtime(Symbol::Saveb), span),
         insn(Op::Caf, Operand::Cadr(routine), span),
-        insn(Op::Tc, Operand::Runtime(Symbol::Save), span),
-        Item::Data(Word::PLUS_ZERO),
+        insn(Op::Ts, Operand::Runtime(Symbol::Jsave), span),
+    ]
+}
+
+/// The end of a task's end save routine: after a run, `SVREDO` is +0, so `CCS` skips to the
+/// `TS`, whose +0 clears `JSAVE`, and `over` ends the run. When `REDOSAVS` runs the routine again
+/// after a restart, through `SWCALL`, `SVREDO` is positive and the routine returns there.
+fn end_save_end(over: Symbol, span: Span) -> [Item; 4] {
+    [
+        insn(Op::Ccs, Operand::Runtime(Symbol::Svredo), span),
+        insn(Op::Tcf, Operand::Runtime(Symbol::Swreturn), span),
+        insn(Op::Ts, Operand::Runtime(Symbol::Jsave), span),
         insn(Op::Tcf, Operand::Runtime(over), span),
     ]
 }
@@ -3086,13 +3100,8 @@ impl<'a> Lowerer<'a> {
                 // The end of a task's run: its end save publishes what it stored, moves or
                 // disarms its entry, and applies its requests.
                 self.place(Label::Checkpoint(self.instance, self.block));
-                self.gotos.push(self.block);
-                let over = match self.task().1.timer {
-                    Timer::T3 => Symbol::Taskover,
-                    Timer::T5 => Symbol::T5over,
-                };
-                self.items
-                    .extend(end_save(Label::Save(self.instance, self.block), over, *span));
+                self.items.extend(end_save(Label::Save(self.instance, self.block), *span));
+                self.save_routine(self.block);
             }
             Terminator::Return { value, span } => {
                 if let Some(value) = value {
@@ -3234,7 +3243,8 @@ impl<'a> Lowerer<'a> {
     /// A task's end save routine commits the working copies of the `var`s the task writes, then
     /// moves its entry to the next due time `TASKNEXT` worked out, or for a one-shot task disarms
     /// it, and applies the requests. `TASKAGN` and `TASKDSRM` write the entry whatever it held, so
-    /// a request of the task's own row after them tests what they wrote.
+    /// a request of the task's own row after them tests what they wrote. It follows the run's end,
+    /// inline ([`end_save`]), where the others go after the body's code.
     fn save_routine(&mut self, block: BlockId) {
         let (state, args, span) = match &self.body.blocks[block].term {
             Terminator::GotoState { state, args, span } => (state, args, span),
@@ -3261,7 +3271,11 @@ impl<'a> Lowerer<'a> {
                     self.items.push(Item::Data(TaskRow::of(index).word()));
                 }
                 self.apply_requests(*span);
-                self.emit(Op::Tcf, Operand::Runtime(Symbol::Swreturn), *span);
+                let over = match task.timer {
+                    Timer::T3 => Symbol::Taskover,
+                    Timer::T5 => Symbol::T5over,
+                };
+                self.items.extend(end_save_end(over, *span));
                 return;
             }
             _ => unreachable!("a save routine is a goto's, a done's or a run's end"),

@@ -121,7 +121,7 @@ impl Walk<'_> {
     fn next(&self, n: NodeId) -> impl Iterator<Item = (NodeId, After, u32)> + '_ {
         let op = self.op(n);
         self.graph.nodes[n].succ.iter().filter_map(move |&(v, e)| match e {
-            Edge::Next | Edge::Skip(_) => Some((v, After::Other, 0)),
+            Edge::Next | Edge::Skip(_) | Edge::Pending | Edge::Cleared => Some((v, After::Other, 0)),
             Edge::Jump => Some((
                 v,
                 match op {

@@ -1,4 +1,4 @@
-error[E1008]: task DAP's response is over its every of 2 cs by 1780 mct
+error[E1008]: task DAP's response is over its every of 2 cs by 1608 mct
  --> tests/programs/err_t5_select_miss.moon:9:1
   |
 9 | task DAP (every: 2cs, timer: Timer::T5) {

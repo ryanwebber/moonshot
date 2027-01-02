@@ -91,7 +91,7 @@ any bank. A program that doesn't fit is E0819, from the compiler, with its large
 has at most 511 restart points, a bank's worth of 2CADRs (E0817). Bank 03 is the tightest: the report's `Fixed:` line gives the words its tables have left, and bank 02's, and a program past either is E0819 too.
 
 **Erasable memory.** The runtime takes:
-- unswitched erasable from 0 up to `END-UE` (0270 today): the hardware registers, the interrupt
+- unswitched erasable from 0 up to `END-UE` (0272 today): the hardware registers, the interrupt
   temporary `ALARM` uses, the running job's core set, `FAILREG` and the display table,
   `SAVE`'s words and the fresh-start count, `ABTREG`, the scheduler's words (section 7) and
   the landing radar's last reading and antenna journal (`LRSTAT` to `LRPOSJ`, runtime/hardware.agc);
@@ -102,7 +102,7 @@ has at most 511 restart points, a bank's worth of 2CADRs (E0817). Bank 03 is the
   its first 35 (section 6).
 
 The rest is the program's. Program erasable starts at `SETLOC END-UE` and ends below `LST1` at
-01400: 583 words (`agc::runtime::PROGRAM_ERASABLE`, which a harness test keeps equal to `END-UE`).
+01400: 582 words (`agc::runtime::PROGRAM_ERASABLE`, which a harness test keeps equal to `END-UE`).
 The compiler allocates the test words, each job's words (resume word, save word, count and slot)
 and every workspace there, and `moonshot report` counts them. A program that needs more is E0818:
 yaYUL only warns about it and puts every word past 01377 at 01377, so nothing else would catch
@@ -198,7 +198,7 @@ requests it makes of the scheduler, then the new restart point written in the jo
 then `TCF SWRETURN`. It must be straight-line and read no word it writes (section 7), lie in banks
 00-37 (a CADR reaches no further without a superbank) and not start at 37,3777, whose CADR is -0.
 It runs with the caller's EBANK, and may change it; after a restart, `REDOSAVS` redoes it in the
-caller's EBANK too, the one `SAVE` kept in `SAVEB` before it made the save pending. A job saves
+caller's EBANK too, the one `SAVE`, or a task's end save, kept in `SAVEB` before it made the save pending. A job saves
 with:
 
 ```
@@ -213,10 +213,27 @@ with:
 		RELINT			(RETURNS HERE, STILL INHIBITED)
 ```
 
-A task's save, its end save, is `DEC 0` and has no `OWNWORD`. A task's save can interrupt a job in
-the middle of a `BANKCALL`, whose return is in `BUF2`, and the routine is called through
-`SWCALL`, which uses `BUF2` too. `SAVE` keeps the job's `BUF2` across the routine (in `SAVBUF`),
-so the job doesn't return into `SAVE`.
+A task's save, its end save, is made pending inline, with no `SAVE`, `OWNWORD` or `SWCALL`, and its
+routine follows it:
+
+```
+		CA	EBANK
+		TS	SAVEB
+		CAF	CADR		(OF THE ROUTINE, THE NEXT WORD)
+		TS	JSAVE		(PENDING)
+		...			(THE ROUTINE)
+		CCS	SVREDO		(REDONE BY REDOSAVS? THEN BACK TO IT)
+		TCF	SWRETURN
+		TS	JSAVE		(+0: DONE)
+		TCF	TASKOVER	(OR T5OVER)
+```
+
+`SVREDO` is +0 but while `REDOSAVS` runs a routine, so the routine ends at `SWRETURN` only then.
+It saves about 85 MCT a task run over `SAVE` and `SWRETURN`; a job can't save so, since another
+job's switch could come between. Hand-written code may still end a task with `TC SAVE` / `DEC 0`,
+which does the same. `SAVE` with `DEC 0` can interrupt a job in the middle of a `BANKCALL`, whose
+return is in `BUF2`, and calls the routine through `SWCALL`, which uses `BUF2` too: it keeps the
+job's `BUF2` across the routine (in `SAVBUF`), so the job doesn't return into `SAVE`.
 
 **T5RUPT.** The program's T5 tasks, if it has any, are the last rows of `TASKTAB`, from `T5ROW`
 in the program's tables, and T5RUPT runs them in turn, one a run: a round of `T5LAST + 1` slots,
@@ -478,7 +495,7 @@ with it.
 | a job | `CAF` cadr / `TC SAVE` / `DEC N` | A save (section 4). |
 | a job | `TC SAVE` / `DEC N` / `TC OWNWORD` / `DEC N` / `TCF RESUMEGO` | After a save whose routine the code doesn't know, an exit's through its table (`INDEX` site / `CAF` table): `RELINT`, then go on at the point the save committed, as a restart would. |
 | a periodic task | `EXTEND` / `DCA` period / `TC TASKNEXT` | At the top of its run: its next due time into `TASKNXT`, its entry's due time a period on, or as many periods as it takes not to be before now, up to 4. So the grid is kept, a run missed beyond one is lost, and a run again after a restart works out the same time. A task more than 4 periods late (a long restart, since `TASKARM` never arms in the past) starts its grid again at now: a bounded loop, not a `DV`, since a 1 cs task armed far back would otherwise step in T3RUPT long enough to be restarted there until alarm 1110. |
-| a task | `CAF` cadr / `TC SAVE` / `DEC 0` | Its end save, then `TCF TASKOVER`. |
+| a task | `CA EBANK` / `TS SAVEB` / `CAF` cadr / `TS JSAVE`, the routine, `CCS SVREDO` / `TCF SWRETURN` / `TS JSAVE` | Its end save (section 4), then `TCF TASKOVER`. `CAF` cadr / `TC SAVE` / `DEC 0` does the same. |
 | a task | `TCF TASKEND` | End with no end save, disarmed: where a program built with `--verify-analyses` finds a check that can't fail failing. |
 | a save routine, `PROGINIT` | `TC JOBSTART` / `DEC N` | `JSNEW` over a 0, otherwise nothing. |
 | a save routine | `TC JOBSTOP` / `DEC N` | Word and count 0, wake disarmed. |

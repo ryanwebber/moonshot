@@ -2,7 +2,7 @@
 // SLOW, a T3 task, runs a loop of some 2200 mct at interrupt level. T5RUPT can't come in a
 // T3RUPT run, so a DAP due as SLOW starts waits for all of it, past its 2 cs (1707 mct).
 // t5_select_late.moon is the same shape with nothing that long: it passes.
-// expect-error: 9:1 error[E1008]: task DAP's response is over its every of 2 cs by 1780 mct
+// expect-error: 9:1 error[E1008]: task DAP's response is over its every of 2 cs by 1608 mct
 
 type Count = int in 0 .. 100;
 

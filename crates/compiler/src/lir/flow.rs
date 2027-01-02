@@ -37,6 +37,11 @@ pub enum Edge {
     Save,
     /// `SWRETURN` back past the call: the save is done.
     Saved,
+    /// A task's inline end save, `TS JSAVE` of the routine's CADR, into the routine just after
+    /// it: the save is pending, as after [`Edge::Save`], at no call's cost.
+    Pending,
+    /// The inline routine's end, `TS JSAVE` of +0: the save is done, as after [`Edge::Saved`].
+    Cleared,
     /// A call into the runtime that comes back here (past its data), or `RESUMEGO`'s dispatch
     /// into the arm its save committed.
     Call(Symbol),
@@ -140,6 +145,12 @@ impl Code {
 /// never negative; none for anything else.
 fn skips(items: &[Item], item: usize) -> &'static [u32] {
     match &items[item] {
+        // A CADR or the +0 of `CCS SVREDO`, never an overflow.
+        Item::Insn {
+            op: Op::Ts,
+            operand: Operand::Runtime(Symbol::Jsave),
+            ..
+        } => &[],
         Item::Insn { op: Op::Ts, .. } if !matches!(items[..item].last(), Some(Item::Fits)) && may_overflow(&items[..item]) => {
             &[2]
         }
@@ -152,6 +163,13 @@ fn skips(items: &[Item], item: usize) -> &'static [u32] {
             operand: Operand::Request { .. } | Operand::Runtime(Symbol::Newjob),
             ..
         } => &[1, 2],
+        // `SVREDO` is +0 but while `REDOSAVS` reruns a routine (runtime/sched/save.agc), which no
+        // run of the program's code is: a task's inline end save skips its `TCF SWRETURN`.
+        Item::Insn {
+            op: Op::Ccs,
+            operand: Operand::Runtime(Symbol::Svredo),
+            ..
+        } => &[2],
         Item::Insn { op: Op::Ccs, .. } => &[1, 2, 3, 4],
         _ => &[],
     }
@@ -540,6 +558,31 @@ impl<'a> Builder<'a> {
                 for &w in skips(&self.lir.instances[instance].items, item) {
                     let to = self.skip(copy, item, w);
                     go(&mut node, to, Edge::Skip(w as u8));
+                }
+            }
+            (Op::Ts, Operand::Runtime(Symbol::Jsave)) => {
+                let items = &self.lir.instances[instance].items;
+                let cleared = matches!(prev(items, item), Some((Op::Tcf, Operand::Runtime(Symbol::Swreturn))))
+                    && matches!(prev(items, item - 1), Some((Op::Ccs, Operand::Runtime(Symbol::Svredo))));
+                match self.prev(instance, item) {
+                    Some((Op::Caf, Operand::Cadr(label))) => {
+                        // The routine is the next instruction.
+                        let label = *label;
+                        let to = next(self);
+                        if to.is_some() && to == self.at(copy, label) {
+                            go(&mut node, to, Edge::Pending);
+                        } else {
+                            self.fail(instance, format!("`TS JSAVE` of {label}'s CADR, which doesn't follow it"));
+                        }
+                    }
+                    _ if cleared => {
+                        let to = next(self);
+                        go(&mut node, to, Edge::Cleared);
+                    }
+                    _ => self.fail(
+                        instance,
+                        "`TS JSAVE` of neither a routine's CADR nor the +0 of `CCS SVREDO`".to_string(),
+                    ),
                 }
             }
             (Op::Ts, operand) => {

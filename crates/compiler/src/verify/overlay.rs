@@ -635,8 +635,8 @@ fn restarts(lir: &Lir, graph: &Graph) -> Vec<BTreeSet<NodeId>> {
                 Edge::Next | Edge::Jump | Edge::Skip(_) | Edge::NotTaken | Edge::Call(_) => (restart.clone(), commit.clone()),
                 // The save is pending: a restart runs the routine again. Until it commits a
                 // point, the job's are the ones before.
-                Edge::Save => (BTreeSet::from([s]), restart.clone()),
-                Edge::Saved => (commit.clone(), commit.clone()),
+                Edge::Save | Edge::Pending => (BTreeSet::from([s]), restart.clone()),
+                Edge::Saved | Edge::Cleared => (commit.clone(), commit.clone()),
             };
             let tag = &mut tags[s];
             let before = (tag.0.len(), tag.1.len());

@@ -56,8 +56,8 @@
 //!   expectation of a run.
 //! - `// expect-timing: E1006 E1008`: the load check finds these (a worst case that really is
 //!   too much, in a test that stresses the runtime), which are then notes and not errors. Only
-//!   E1006 to E1009 may be named, each must be found, and every other finding is still an
-//!   error. It goes with any expectation.
+//!   E1006 to E1009 and E1011 may be named, each must be found, and every other finding is
+//!   still an error. It goes with any expectation.
 //! - `// world: altitude 100m, mass 7000kg`: the run has a world (see [`crate::world`]): the LM
 //!   starts from this state, THRUST drains into its descent engine, the RCS jets on channels 5
 //!   and 6 turn it, CDUX-Z hold its gimbal angles and the PIPAs count what it senses, a frame at
@@ -215,7 +215,7 @@ pub struct TestPlan {
     pub channels: Vec<ChannelBits>,
     /// Its `expect-dsky:` lines: a field and what it shows.
     pub dsky: Vec<(Field, String)>,
-    /// The codes its `expect-timing:` line names: E1006 to E1009.
+    /// The codes its `expect-timing:` line names: E1006 to E1009 and E1011.
     pub timing: Vec<String>,
     /// Its `expect-world:` lines: where the world's LM ends.
     pub world_end: Option<WorldBounds>,
@@ -775,7 +775,7 @@ impl RestartAt {
 
 /// The load check's codes an `expect-timing:` line may name: the ones a worst case that really is
 /// too much makes (load.md 17), not declarations or unbounded rates.
-pub const TIMING_NOTES: [&str; 4] = ["E1006", "E1007", "E1008", "E1009"];
+pub const TIMING_NOTES: [&str; 5] = ["E1006", "E1007", "E1008", "E1009", "E1011"];
 
 impl TestPlan {
     pub fn parse(path: &Path, source: &str) -> Result<Self, String> {

@@ -1050,7 +1050,7 @@ impl<'a> Analysis<'a> {
     fn edge(&self, e: Edge) -> Path {
         let call = |s| Path::default().with(WorstStep::Call(s, self.cost(s)));
         match e {
-            Edge::Next | Edge::Jump | Edge::Skip(_) => Path::default(),
+            Edge::Next | Edge::Jump | Edge::Skip(_) | Edge::Pending | Edge::Cleared => Path::default(),
             Edge::NotTaken if self.mutation == Some(Mutation::NoFallThrough) => Path::default(),
             Edge::NotTaken => Path::code(1),
             Edge::Save => call(Symbol::Save),

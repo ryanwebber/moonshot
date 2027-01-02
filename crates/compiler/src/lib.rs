@@ -124,15 +124,21 @@ pub struct Options {
     pub lower_mutation: Option<lower::Mutation>,
 }
 
-/// Which of the load check's findings are notes, not errors (load.md 17): of E1006 to E1009 only,
-/// the codes a worst case that really is too much makes. A test that stresses the runtime (a task
-/// every 1 cs, a save made long on purpose) names them; the others, declarations, unbounded rates
-/// and the Night Watchman, are errors everywhere.
+/// Which of the load check's findings are notes, not errors (load.md 17): of E1006 to E1009 and
+/// E1011 only, the codes a worst case that really is too much makes. A test that stresses the
+/// runtime (a task every 1 cs, a save made long on purpose) names them; the others, declarations,
+/// unbounded rates and the Night Watchman, are errors everywhere.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TimingNotes(u8);
 
 impl TimingNotes {
-    const CODES: [Code; 4] = [Code::Overload, Code::DeadlineMissed, Code::PeriodOverrun, Code::RuptLock];
+    const CODES: [Code; 5] = [
+        Code::Overload,
+        Code::DeadlineMissed,
+        Code::PeriodOverrun,
+        Code::RuptLock,
+        Code::InterruptLate,
+    ];
 
     /// These and `code`, or `None` for a code that can't be a note.
     #[must_use]

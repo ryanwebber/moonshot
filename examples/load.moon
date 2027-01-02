@@ -38,22 +38,22 @@
 //         DSKY        job    1305 mct a key each 100 cs (8 at 20 cs) or lights each 500 cs, 4501 a round each 96 cs      8.6%
 //         interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                                         14.0%
 //         at interrupt level: 14.0%, busy period 1591 mct
-//       P1: 41.1% of its load_limit 80%
+//       P1: 40.7% of its load_limit 80%
 //         MAIN        job    2083 mct a start                                                                            0.0%
 //         DSKY        job    1305 mct a key each 100 cs (8 at 20 cs) or lights each 500 cs, 4501 a round each 96 cs      8.6%
 //         STEER       job    735 mct a start, 1364 mct a wake, every 50 cs                                               4.5%
-//         SAMPLE      task   691 mct every 20 cs                                                                         4.1%
+//         SAMPLE      task   626 mct every 20 cs                                                                         3.7%
 //         interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                                         14.0%
 //         background         declared                                                                                   10.0%
-//         at interrupt level: 18.7%, busy period 4152 mct
+//         at interrupt level: 18.3%, busy period 4022 mct
 //       responses: blocking 1038 mct
-//         SAMPLE  run         3846 mct  within every 20 cs  TASKNEXT k=1
-//         MAIN    start      26859 mct
-//         STEER   start      26912 mct  within deadline 50 cs
-//         STEER   wake       26397 mct  within deadline 50 cs
-//       rupt lock: longest stretch 988 mct of 2464, longest interrupt 1255 mct of 11861
-//       night watchman: longest run 7650 mct of 54527 (DSKY)
-//       latency: T5RUPT 1575 mct, T3RUPT 1355 mct of 10240, T4RUPT 2609 mct of 10240, DOWNRUPT 2978 mct (over its 1706: word pairs lost)
+//         SAMPLE  run         3774 mct  within every 20 cs  TASKNEXT k=1
+//         MAIN    start      26643 mct
+//         STEER   start      26695 mct  within deadline 50 cs
+//         STEER   wake       26180 mct  within deadline 50 cs
+//       rupt lock: longest stretch 988 mct of 2464, longest interrupt 1183 mct of 11861
+//       night watchman: longest run 7506 mct of 54527 (DSKY)
+//       latency: T5RUPT 1495 mct, T3RUPT 1355 mct of 10240, T4RUPT 2532 mct of 10240, DOWNRUPT 2905 mct (over its 1706: word pairs lost)
 //
 // STEER passes on its third wake, once `SAMPLE` has run at least twice.
 // expect: TESTW0 = 3

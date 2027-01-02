@@ -1,12 +1,12 @@
-error[E1002]: task TICK's run: WCET 371 mct, over its budget of 1ms (85⅓ mct) by 285⅔ mct
+error[E1002]: task TICK's run: WCET 306 mct, over its budget of 1ms (85⅓ mct) by 220⅔ mct
   --> tests/programs/err_budget.moon:13:9
    |
 12 |     @budget(1ms)
    |     ------------ its budget
 13 |     sub run() {
-   |         ^^^ WCET 371 mct
+   |         ^^^ WCET 306 mct
    |
-   = note: its worst path calls the runtime, at this program's sizes: SAVE 54 mct, SWRETURN 42 mct, TASKAGN 8 mct, TASKNEXT 217 mct
+   = note: its worst path calls the runtime, at this program's sizes: CHKFAIL 60 mct, LIMIT 13 mct, TASKNEXT 217 mct
    = help: make the code shorter, split it at a yield, or raise the budget
 
 error[E1002]: sub add: WCET 33 mct, over its budget of 10mct by 23 mct
