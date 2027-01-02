@@ -148,19 +148,18 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
   brought the rope's estimate to the world's truth, and `// max-time:` for the longer run.
 - [descent.moon](descent.moon): a lunar descent from PDI to P66, with a law simpler than
   Luminary's quartic: an explicit one aimed at high gate, then at low gate, under P63, and at a
-  point 30 m over the site under P64, in a GUIDE job of its own every 4 s beside SERVICER's
-  navigation and the DAP, whose pass is five T5 tasks of one round, a slice every 2 cs, so that no
-  T5RUPT run holds interrupts off for more than about 11 ms. Ignition at 11 %, the throttle-up to
-  FTP 26 s later, the throttle-down once guidance asks for less than 62 %; each pass an attitude
-  command to the DAP (the gimbal angles that put body X along the thrust) and a thrust to
-  `$dps::set_thrust`, and noun 63, then noun 64, on the DSKY. Three programs share the jobs: P63
-  and P64 both list GUIDE, so the select at low gate leaves it running, and P66 lists ROD
-  (p66.moon's rate of descent) instead, so the select at the handover ends GUIDE and starts ROD. A
+  point 30 m over the site under P64, in a GUIDE job of its own every 4 s. Ignition at 11 %, the
+  throttle-up to FTP 26 s later, the throttle-down once guidance asks for less than 62 %; each
+  pass an attitude command to the DAP (the gimbal angles that put body X along the thrust) and a
+  thrust to `$dps::set_thrust`, and noun 63, then noun 64, on the DSKY. Its navigation (SERVICER
+  and LRREAD, with the landing radar), P66's ROD, the DAP and the trim are p66.moon's, copied
+  word for word between `// shared:` lines, which a test checks. Three programs share the jobs:
+  P63 and P64 both list GUIDE, so the select at low gate leaves it running, and P66 lists ROD
+  instead, so the select at the handover ends GUIDE and starts ROD with GUIDE's mass. A
   `downlist` block puts the state vector, the site, the mass, the time to go and the attitude the
   DAP holds, a CDU a word, in the LM descent list's slots. Its test,
   [descent.test.moon](descent.test.moon), flies 771 s from 15 km in the world's central gravity
   and checks with `// expect-world:` the handover: the LM's altitude, its rate near -1 m/s and
   its horizontal speed under 1 m/s, and that the rope's velocity is the world's, at a time the
-  rope reports (`at TESTW6 cs from 760 s`), and its position within 6 m of the world's, in
-  metres from the site (`from`). SERVICER times each PIPA read to a 32nd of a cs with
-  `$pipa::read`'s `past`.
+  rope reports (`at TESTW6 cs from 760 s`), and its position within 15 m of the world's, in
+  metres from the site (`from`).

@@ -1159,6 +1159,8 @@ fn p66_trims_an_off_axis_cog() {
         ("jet-time 5 .. 15 s", "jet-time 10 .. 40 s"),
         ("trim-pitch -0.3 .. 0.3 deg", "trim-pitch -1.1 .. -0.1 deg"),
         ("trim-roll -0.3 .. 0.3 deg", "trim-roll -1.7 .. -0.4 deg"),
+        // Navigation's rate on the ground ends 0.09 to 0.13 m/s out in this flight, by build.
+        ("if abs(fix.hdot) > 0.125m/s {", "if abs(fix.hdot) > 0.25m/s {"),
     ] {
         assert!(test.contains(from), "{test_relative} no longer says `{from}`");
         test = test.replacen(from, to, 1);

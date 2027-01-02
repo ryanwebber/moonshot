@@ -17,6 +17,12 @@
 // was read, `$lr` for the radar, `$lm` for the ROD switch, ATT HOLD and the RHC, `$rcs` for the
 // jets and the isolation valves, and `$dps` for the engine and the throttle.
 //
+// descent.moon flies P63 and P64 to this same P66: the code between each `// shared: NAME` line
+// and its `// end shared: NAME` (the units, navigation with SERVICER and LRREAD, ROD, the DAP and
+// the trim) is in both files word for word, as the language has no way for two programs to share
+// a module but the stdlib (p66_and_descent_share_their_code in crates/moonshot/tests/programs.rs
+// checks it). Change it here and copy each block to descent.moon.
+//
 // It uses the language where the real P66 needs it. LRREAD's `heard` asks `read_beam`, a state
 // with exits (docs/semantics.md 6.7), for the last reading by its kind, and handles each in an
 // arm of `goto … then`, as Luminary's LRHJOB and LRVJOB are two paths; the range's arm passes
@@ -33,8 +39,8 @@
 //   - the thrust axis is vertical, stable-member X, as the harness's world flies it at the site:
 //     ROD takes PIPA X for the vertical between SERVICER's passes, and the DAP holds the attitude
 //     at zero gimbal angles;
-//   - no MINFORCE / MAXFORCE beyond the throttle's range, and P66 starts from a constant mass,
-//     LM_MASS, not P64's;
+//   - no MINFORCE / MAXFORCE beyond the throttle's range, and P66 starts from a constant mass:
+//     GUILD hands ROD LM_MASS as P64's;
 //   - SERVICER's simplifications, listed in examples/servicer.moon; here the altitude reading is
 //     always tested for reasonableness, as Luminary does past high gate, which is before P64;
 //   - the GTS trim is simpler than Luminary's, which works out the gimbal from the DAP's
@@ -65,54 +71,55 @@
 // (p66_downlist_loses_no_pair_in_flight), though the load check's bound on DOWNRUPT's latency,
 // below, says one may be lost. `moonshot report examples/p66.moon`, the flight build:
 //
-//     Erasable: 563 of 582 words, 2820 before overlay (−67%): 149 in workspaces, 186 for the scheduler, 226 for vars and their working copies, 0 for tests, 2 for SPSIN
-//     Switched erasable, for jobs' workspaces: E3 210 of 255, E4 165 of 256 words
+//     Erasable: 559 of 582 words, 2908 before overlay (−68%): 150 in workspaces, 186 for the scheduler, 221 for vars and their working copies, 0 for tests, 2 for SPSIN
+//     Switched erasable, for jobs' workspaces: E3 215 of 255, E4 171 of 256 words
 //       MAIN: 11 words: 1 in workspaces (states 1 of 1), 10 for the scheduler, 0 for working copies
 //       DSKY: 40 words: 30 in workspaces (states 5 of 10, subs 30 of 61), 10 for the scheduler, 0 for working copies
-//       SERVICER: 300 words: 188 in workspaces in E4 (states 33 of 33, subs 182 of 1049), 62 for the scheduler, 50 for working copies
-//       LRREAD: 317 words: 228 in workspaces in E3 (states 112 of 195, subs 209 of 583), 62 for the scheduler, 27 for working copies
+//       SERVICER: 299 words: 194 in workspaces in E4 (states 50 of 65, subs 188 of 1098), 62 for the scheduler, 43 for working copies
+//       LRREAD: 322 words: 233 in workspaces in E3 (states 112 of 196, subs 213 of 594), 62 for the scheduler, 27 for working copies
 //       GUILD: 56 words: 46 in workspaces (states 18 of 29, subs 32 of 94), 10 for the scheduler, 0 for working copies
-//       ROD: 91 words: 82 in workspaces (states 49 of 128, subs 39 of 174), 9 for the scheduler, 0 for working copies
+//       ROD: 92 words: 83 in workspaces (states 50 of 128, subs 40 of 174), 9 for the scheduler, 0 for working copies
 //       SAFING: 15 words: 6 in workspaces (subs 6 of 7), 9 for the scheduler, 0 for working copies
 //       tasks (DAPREAD, DAPFIRE): 69 words: 59 in workspaces (runs 49 of 98, subs 28 of 112), 10 for the scheduler, 0 for working copies
-//       program P64 (SERVICER, LRREAD, GUILD): 423 words in workspaces, 1965 before overlay (−78%), 46 of them shared with other programs' jobs
-//       program P66 (SERVICER, LRREAD, ROD): 457 words in workspaces, 2089 before overlay (−78%), 44 of them shared with other programs' jobs
+//       program P64 (SERVICER, LRREAD, GUILD): 435 words in workspaces, 2058 before overlay (−79%), 47 of them shared with other programs' jobs
+//       program P66 (SERVICER, LRREAD, ROD): 469 words in workspaces, 2182 before overlay (−79%), 44 of them shared with other programs' jobs
 //       program SAFE (SAFING): 6 words in workspaces, 7 before overlay (−14%), 6 of them shared with other programs' jobs
-//     Fixed: 9558 of 27696 words of code, in 11 banks (05 1004, 06 868, 07 815, 10 946, 11 853, 12 943, 13 949, 14 932, 15 1004, 16 625, 17 619); 120 in bank 03 for the tables (9 left), 60 in bank 02 (7 left)
-//       bank 05: 1004 of 1023: the fresh start 185, MAIN 64 (3 states), DSKY 473 (5 states, 8 subs), the jobs' shared subs 253 (5 subs), constants 16, CADRs 13
-//       bank 06: 868 of 1023: the jobs' shared subs 248 (6 subs), SERVICER 585 (6 states), constants 11, CADRs 6, far pairs 18
-//       bank 07: 815 of 1023: SERVICER 801 (5 subs), constants 6, far pairs 8
-//       bank 10: 946 of 1023: SERVICER 932 (6 subs), constants 6, far pairs 8
-//       bank 11: 853 of 1023: SERVICER 837 (5 subs), constants 12, far pairs 4
-//       bank 12: 943 of 1023: SERVICER 531 (2 subs), LRREAD 377 (5 states), constants 15, CADRs 6, far pairs 14
+//     Fixed: 9853 of 27696 words of code, in 12 banks (05 1007, 06 889, 07 999, 10 952, 11 861, 12 944, 13 949, 14 957, 15 612, 16 622, 17 442, 20 619); 120 in bank 03 for the tables (9 left), 60 in bank 02 (7 left)
+//       bank 05: 1007 of 1023: the fresh start 188, MAIN 64 (3 states), DSKY 473 (5 states, 8 subs), the jobs' shared subs 253 (5 subs), constants 16, CADRs 13
+//       bank 06: 889 of 1023: the jobs' shared subs 248 (6 subs), SERVICER 606 (6 states), constants 11, CADRs 6, far pairs 18
+//       bank 07: 999 of 1023: SERVICER 980 (6 subs), constants 11, far pairs 8
+//       bank 10: 952 of 1023: SERVICER 938 (6 subs), constants 6, far pairs 8
+//       bank 11: 861 of 1023: SERVICER 845 (5 subs), constants 12, far pairs 4
+//       bank 12: 944 of 1023: SERVICER 531 (2 subs), LRREAD 378 (5 states), constants 15, CADRs 6, far pairs 14
 //       bank 13: 949 of 1023: LRREAD 922 (2 states, 9 subs), constants 9, CADRs 2, far pairs 16
-//       bank 14: 932 of 1023: LRREAD 905 (8 subs), constants 21, far pairs 6
-//       bank 15: 1004 of 1023: LRREAD 93 (1 sub), GUILD 290 (5 states, 2 subs), ROD 552 (3 states), constants 40, CADRs 9, far pairs 20
-//       bank 16: 625 of 1023: ROD 157 (1 state, 1 sub), SAFING 10 (1 state), the tasks 438 (1 state, 4 subs), constants 8, CADRs 4, far pairs 8
-//       bank 17: 619 of 1023: the tasks 597 (1 state, 8 subs), constants 20, CADRs 2
-//       far transfers: 59 calls, 6 gotos
+//       bank 14: 957 of 1023: LRREAD 928 (8 subs), constants 21, far pairs 8
+//       bank 15: 612 of 1023: LRREAD 121 (2 subs), GUILD 292 (5 states, 2 subs), ROD 140 (1 state), constants 36, CADRs 7, far pairs 16
+//       bank 16: 622 of 1023: ROD 575 (3 states, 1 sub), SAFING 10 (1 state), constants 16, CADRs 3, far pairs 18
+//       bank 17: 442 of 1023: the tasks 438 (1 state, 4 subs), constants 1, CADRs 3
+//       bank 20: 619 of 1023: the tasks 597 (1 state, 8 subs), constants 20, CADRs 2
+//       far transfers: 60 calls, 5 gotos
 //     Load (worst case, of the CPU):
 //       P00: 26.7% of its load_limit 100%
 //         MAIN        job    1780 mct a start                                                                                                                     0.0%
 //         DSKY        job    1313 mct a key each 100 cs (8 at 20 cs) or lights each 500 cs, V37 each 3000 cs, a select each 3000 cs, 4935 a round each 96 cs     10.1%
 //         interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                                                                                  16.6%
 //         at interrupt level: 16.6%, busy period 2156 mct
-//       P64: 81.1% of its load_limit 100%
+//       P64: 81.4% of its load_limit 100%
 //         MAIN        job    1780 mct a start                                                                                                                     0.0%
 //         DSKY        job    1313 mct a key each 100 cs (8 at 20 cs) or lights each 500 cs, V37 each 3000 cs, a select each 3000 cs, 4935 a round each 96 cs     10.1%
-//         SERVICER    job    18621 mct a start, 21135 mct a wake, every 200 cs                                                                                   13.6%
-//         LRREAD      job    4535 mct a start, 10486 mct a wake, every 100 cs                                                                                    13.4%
-//         GUILD       job    3016 mct a start, 2993 mct a wake, every 200 cs                                                                                      2.6%
+//         SERVICER    job    18937 mct a start, 21502 mct a wake, every 200 cs                                                                                   13.8%
+//         LRREAD      job    4538 mct a start, 10489 mct a wake, every 100 cs                                                                                    13.4%
+//         GUILD       job    3020 mct a start, 2993 mct a wake, every 200 cs                                                                                      2.6%
 //         DAPREAD     task   1135 mct every 10 cs                                                                                                                13.4%
 //         DAPFIRE     task   998 mct every 10 cs                                                                                                                 11.7%
 //         interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                                                                                  16.6%
 //         at interrupt level: 42.2%, busy period 6122 mct
-//       P66: 84.4% of its load_limit 100%
+//       P66: 84.6% of its load_limit 100%
 //         MAIN        job    1780 mct a start                                                                                                                     0.0%
 //         DSKY        job    1313 mct a key each 100 cs (8 at 20 cs) or lights each 500 cs, V37 each 3000 cs, a select each 3000 cs, 4935 a round each 96 cs     10.1%
-//         SERVICER    job    18621 mct a start, 21135 mct a wake, every 200 cs                                                                                   13.6%
-//         LRREAD      job    4535 mct a start, 10486 mct a wake, every 100 cs                                                                                    13.4%
-//         ROD         job    4525 mct a start, 3965 mct a wake, every 100 cs                                                                                      5.9%
+//         SERVICER    job    18937 mct a start, 21502 mct a wake, every 200 cs                                                                                   13.8%
+//         LRREAD      job    4538 mct a start, 10489 mct a wake, every 100 cs                                                                                    13.4%
+//         ROD         job    4538 mct a start, 3953 mct a wake, every 100 cs                                                                                      5.9%
 //         DAPREAD     task   1135 mct every 10 cs                                                                                                                13.4%
 //         DAPFIRE     task   998 mct every 10 cs                                                                                                                 11.7%
 //         interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                                                                                  16.6%
@@ -126,20 +133,21 @@
 //       responses: blocking 1363 mct
 //         DAPREAD   run         2963 mct  within every 10 cs
 //         DAPFIRE   run         2826 mct  within every 10 cs
-//         MAIN      start     457666 mct
-//         SERVICER  start     125070 mct
-//         SERVICER  wake      127846 mct  within period 200 cs
-//         LRREAD    start     456028 mct
-//         LRREAD    wake      464484 mct
-//         GUILD     start      63971 mct
-//         GUILD     wake       63948 mct  within period 200 cs
-//         ROD       start      55102 mct
-//         ROD       wake       54288 mct  within period 100 cs
+//         MAIN      start     459788 mct
+//         SERVICER  start     125454 mct
+//         SERVICER  wake      130969 mct  within period 200 cs
+//         LRREAD    start     458390 mct
+//         LRREAD    wake      466747 mct
+//         GUILD     start      64430 mct
+//         GUILD     wake       64403 mct  within period 200 cs
+//         ROD       start      55428 mct
+//         ROD       wake       54589 mct  within period 100 cs
 //         SAFING    start      14302 mct
 //       rupt lock: longest stretch 1235 mct of 2464, longest interrupt 1282 mct of 11861
-//       night watchman: longest run 33556 mct of 54527 (SERVICER)
+//       night watchman: longest run 33869 mct of 54527 (SERVICER)
 //       latency: T5RUPT 1382 mct, T3RUPT 2672 mct of 10240, T4RUPT 3613 mct of 10240, DOWNRUPT 4109 mct (over its 1706: word pairs lost)
 
+// shared: units
 type Rate     = sp<B9, m/s>;                  // HDOTDISP, VDGVERT
 type Vel      = dp<B9, m/s>;                  // the vertical rate ROD works with
 type Altitude = dp<B14, m>;
@@ -154,13 +162,16 @@ const INV_TAU:  sp<B0, Hz>  = ~0.6667Hz;      // 1 / TAUROD, 1.5 s
 const LAG_TAU:  sp<B0>      = 0.25;           // LAG/TAU: the engine's lag over the response time
 const LUNAR_G:  Accel       = ~1.62m/s2;
 const VE:       sp<B12, m/s> = 3_050.0m/s;    // the DPS's exhaust velocity
-const LM_MASS:  Mass        = 7_500.0kg;
 const DRY_MASS: Mass        = 6_750.0kg;      // the descent stage's tanks dry, the ascent stage's full
 const ALM_NO_FUEL: int      = 0o1410;         // ours: ROD's mass says the descent propellant is gone
+// end shared: units
 
+const LM_MASS:  Mass        = 7_500.0kg;      // P64 is a stub, so P66 starts with this mass
+
+// shared: navigation
 // ── Navigation: SERVICER ────────────────────────────────────────────────────
 
-type Position = vec<dp<B24, m>>;           // ±16 777 km, to 1/16 m: Luminary's lunar R
+type Position = vec<dp<B21, m>>;           // ±2097 km, to 1/128 m (see advance)
 type Velocity = vec<dp<B13, m/s>>;         // ±8192 m/s
 type Gravity  = vec<dp<B2, m/s2>>;          // two of them summed stay under 4 m/s2
 type DeltaV   = dp<B8, m/s>;                // one axis's velocity change over a pass
@@ -175,16 +186,34 @@ pad var PIPASCF: vec<sp<B-9>>;              // PIPASCFX-Z: each PIPA's scale-fac
 
 const KPIP: dp<B-6, m/s> = ~0.01m/s;        // a PIPA pulse
 const MU: dp<B43, m3/s2> = ~4_902_777_900_000.0m3/s2;   // the Moon's GM
-const MOON_R: dp<B24, m> = 1_737_400.0m;    // the world's flat ground, from the centre
+const MOON_R: dp<B24, m> = 1_737_400.0m;    // the surface, from the centre
 
 // Navigation's state, in stable-member axes about the Moon's centre: position, velocity, the
 // gravity at the position, and the PIPA counts and time it's valid at.
-type Nav = { r: Position, v: Velocity, g: Gravity, pipas: vec<int>, at: time };
+type Nav = { r: Position, v: Velocity, g: Gravity, pipas: vec<int>, at: time, past: sp<B0, cs> };
 
 // Through sp<B14, cs> first: a dp<B28, cs> times 0.01 s/cs would keep dp<B22, s>, whose last bit
 // is 1/64 s, and lose up to that every pass.
 sub elapsed(from: time, to: time) -> Step {
     return saturate(saturate(wrap(to - from) as sp<B14, cs>) as Step);
+}
+
+// Navigation's interval, from the two readings' times and `past`s, the fraction of a cs each
+// was read past its tick. Not `elapsed`: its cs-to-s factor is an sp 2.3e-5 over, a relative
+// error in every integral, and a Step drops what's below its last bit, 0.24 ms, toward zero, so
+// that both add up: 10 m or more over descent.moon's 770 s at 1700 m/s. So the whole cs count as
+// a plain number, times a dp 0.01 s, plus the difference of the `past`s; the Step it's cut to
+// leaves navigation valid a little short of the reading, at `past` the less, and the next
+// interval makes up the difference.
+type Interval = { dt: Step, past: sp<B0, cs> };
+const CS: dp<B-6, s> = ~0.01s;
+
+sub interval(from: time, from_past: sp<B0, cs>, to: time, to_past: sp<B0, cs>) -> Interval {
+    let n: sp<B14> = saturate((wrap(to - from) / 1cs) as sp<B14>);
+    let frac: dp<B-5, s> = ((to_past - from_past) as sp<B1, cs>) as dp<B-5, s>;
+    let span: dp<B2, s> = saturate((CS * n + frac) as dp<B2, s>);
+    let dt: Step = saturate(span as Step);
+    return Interval { dt: dt, past: saturate(to_past - ((span - dt) as sp<B0, cs>)) };
 }
 
 // The vertical at a position, and its distance from the Moon's centre.
@@ -220,10 +249,11 @@ sub compensate(pulses: int, scale: sp<B-9>, bias: sp<B-5, m/s2>, dt: Step) -> De
 // Navigation's state: SERVICER's alone to write.
 var nav: Nav = Nav {
     r: [0.0m, 0.0m, 0.0m], v: [0.0m/s, 0.0m/s, 0.0m/s], g: [0.0m/s2, 0.0m/s2, 0.0m/s2],
-    pipas: [0, 0, 0], at: 0cs,
+    pipas: [0, 0, 0], at: 0cs, past: 0.0cs,
 };
 
-// The velocity and its time the pass before: `navigate` keeps it, for VELUPDAT to interpolate.
+// The velocity and its time the pass before: `pass` keeps it, for VELUPDAT to interpolate. In the
+// state, not `sensed`: a var a sub stores to keeps a working copy, 8 words more of erasable.
 type Was = { v: Velocity, at: time };
 var was: Was = Was { v: [0.0m/s, 0.0m/s, 0.0m/s], at: 0cs };
 
@@ -237,8 +267,12 @@ var vert: Vertical = Vertical { up: [0.0, 0.0, 0.0], d: 0.0m };
 // that each write `nav` and return, not one chain of big subs passing records up.
 
 // Average-G, first half: `nav` over `dt`, with the velocity change `dv` the PIPAs sensed, to the
-// counts `pipas` at `at`, with the gravity at the old position only. `settle` adds the new one.
-sub advance(dv: Velocity, dt: Step, pipas: vec<int>, at: time) {
+// counts `pipas` at `at`, `past` the fraction of a cs past its tick, with the gravity at the old
+// position only. `settle` adds the new one. Position is B21, not Luminary's B24: each `as
+// Position` drops the increment's bits below the last toward zero, and in a steady descent
+// that fraction is nearly the same every pass, so at B24 (1/16 m) it added up to 24 m over
+// descent.moon's 770 s, by code layout. At 1/128 m it adds up to 3.
+sub advance(dv: Velocity, dt: Step, pipas: vec<int>, at: time, past: sp<B0, cs>) {
     // A dp over a number is DV's sp quotient, so halve the time instead.
     let n = nav;
     let half: Step = dt / 2;
@@ -246,7 +280,7 @@ sub advance(dv: Velocity, dt: Step, pipas: vec<int>, at: time) {
     nav = Nav {
         r: (n.r + (vg + dv * 0.5) * dt) as Position,
         v: (vg + dv) as Velocity,
-        g: n.g, pipas: pipas, at: at,
+        g: n.g, pipas: pipas, at: at, past: past,
     };
 }
 
@@ -257,40 +291,41 @@ sub settle(half: Step) {
     let at = Vertical { up: up, d: saturate(dot(up, n.r) as dp<B24, m>) };
     vert = at;
     let g = gravity(at: at);
-    nav = Nav { r: n.r, v: (n.v + g * half) as Velocity, g: g, pipas: n.pipas, at: n.at };
+    nav = Nav { r: n.r, v: (n.v + g * half) as Velocity, g: g, pipas: n.pipas, at: n.at, past: n.past };
 }
 
-sub integrate(dv: Velocity, dt: Step, pipas: vec<int>, at: time) {
-    advance(dv: dv, dt: dt, pipas: pipas, at: at);
+sub integrate(dv: Velocity, dt: Step, pipas: vec<int>, at: time, past: sp<B0, cs>) {
+    advance(dv: dv, dt: dt, pipas: pipas, at: at, past: past);
     settle(half: dt / 2);
 }
 
 // READACCS: the PIPAs' velocity change since `nav`, compensated, and the time it took.
-type Sensed = { dv: Velocity, dt: Step, pipas: vec<int>, at: time };
+type Sensed = { dv: Velocity, dt: Step, pipas: vec<int>, at: time, past: sp<B0, cs> };
 
 sub sensed() -> Sensed {
     let n = nav;
-    was = Was { v: n.v, at: n.at };
     let p = $pipa::read();
-    let dt = elapsed(from: n.at, to: p.at);
+    let i = interval(from: n.at, from_past: n.past, to: p.at, to_past: p.past);
+    let dt = i.dt;
     let dv: Velocity = [
         compensate(pulses: counted(now: p.x, before: n.pipas[0]), scale: PIPASCF[0], bias: PBIAS[0], dt: dt),
         compensate(pulses: counted(now: p.y, before: n.pipas[1]), scale: PIPASCF[1], bias: PBIAS[1], dt: dt),
         compensate(pulses: counted(now: p.z, before: n.pipas[2]), scale: PIPASCF[2], bias: PBIAS[2], dt: dt),
     ];
-    return Sensed { dv: dv, dt: dt, pipas: [p.x, p.y, p.z], at: p.at };
+    return Sensed { dv: dv, dt: dt, pipas: [p.x, p.y, p.z], at: p.at, past: i.past };
 }
 
 // CALCRVG: integrate `nav` up to the PIPAs.
 sub navigate() {
     let s = sensed();
-    integrate(dv: s.dv, dt: s.dt, pipas: s.pipas, at: s.at);
+    integrate(dv: s.dv, dt: s.dt, pipas: s.pipas, at: s.at, past: s.past);
 }
 
 // Coasting: gravity alone, from `nav` to `to`.
 sub coast(to: time) {
     let n = nav;
-    integrate(dv: [0.0m/s, 0.0m/s, 0.0m/s], dt: elapsed(from: n.at, to: to), pipas: n.pipas, at: to);
+    let i = interval(from: n.at, from_past: n.past, to: to, to_past: 0.0cs);
+    integrate(dv: [0.0m/s, 0.0m/s, 0.0m/s], dt: i.dt, pipas: n.pipas, at: to, past: i.past);
 }
 
 // The pad load's state vector, in stable-member axes, with the PIPAs' counts now, and the
@@ -301,7 +336,7 @@ sub pad_loaded() {
     let p = $pipa::read();
     nav = Nav {
         r: (m * s.position) as Position, v: (m * s.velocity) as Velocity, g: [0.0m/s2, 0.0m/s2, 0.0m/s2],
-        pipas: [p.x, p.y, p.z], at: s.at,
+        pipas: [p.x, p.y, p.z], at: s.at, past: 0.0cs,
     };
     settle(half: 0.0s);
 }
@@ -387,9 +422,23 @@ sub ground(m: $lr::Range) -> Ground {
     return Ground { to: saturate((beam * (m.ft as dp<B17, m>) - smnb[0] * LR_BELOW) as vec<dp<B17, m>>), at: m.at };
 }
 
+// NASSP's LR truncates each count (its `(int16_t)` casts), so a reading is on average half a
+// count off the beam's speed: half of VXSCAL-VZSCAL puts it back. Left in, over a descent's
+// 200 s of updates the bias walked navigation 60 m off across and downrange.
+sub half_count(beam: $lr::Beam) -> dp<B15, ft/s> {
+    if beam == $lr::Beam::VelX {
+        return ~-0.321983ft/s;
+    }
+    if beam == $lr::Beam::VelY {
+        return ~0.605988ft/s;
+    }
+    return ~0.433404ft/s;
+}
+
 sub along(m: $lr::Velocity) -> Along {
     let beam = transpose($att::smnb(cdus: m.cdus)) * velocity_beam(antenna: m.antenna, beam: m.beam);
-    return Along { beam: beam, speed: m.fps as dp<B14, m/s>, lm: abs(nav.v), at: m.at };
+    let speed = (m.fps + half_count(beam: m.beam)) as dp<B14, m/s>;
+    return Along { beam: beam, speed: speed, lm: abs(nav.v), at: m.at };
 }
 
 // The range reading SERVICER hasn't taken in yet, if there's one, along the vertical `vert`.
@@ -471,7 +520,7 @@ sub correct_altitude(reading: Option<Slant>) {
             let n = nav;
             let here = vert;
             let up = altitude_update(m: m, v: n.v, at: n.at, here: here);
-            nav = Nav { r: (n.r + here.up * up) as Position, v: n.v, g: n.g, pipas: n.pipas, at: n.at };
+            nav = Nav { r: (n.r + here.up * up) as Position, v: n.v, g: n.g, pipas: n.pipas, at: n.at, past: n.past };
             vert = Vertical { up: here.up, d: saturate(here.d + up) };
         }
         None => {}
@@ -482,7 +531,7 @@ sub correct_velocity(reading: Option<Along>) {
     match reading {
         Some(m) => {
             let n = nav;
-            nav = Nav { r: n.r, v: velocity_update(m: m, v: n.v, at: n.at), g: n.g, pipas: n.pipas, at: n.at };
+            nav = Nav { r: n.r, v: velocity_update(m: m, v: n.v, at: n.at), g: n.g, pipas: n.pipas, at: n.at, past: n.past };
         }
         None => {}
     }
@@ -509,9 +558,9 @@ sub publish() {
     };
 }
 
-// Above the DSKY job (24), as GUILD and ROD are: below it, the DSKY's keys and rounds in a 2 s
-// window hold SERVICER's wake past its period (E1008). A key waits behind the passes instead.
-job SERVICER (priority: 25, period: 200cs) {
+// Above the DSKY job (24): below it, the DSKY's keys and rounds in a 2 s window hold
+// SERVICER's wake past its period (E1008). A key waits behind the passes instead.
+job SERVICER (priority: 26, period: 200cs) {
     // The pad load, coasted to the first PIPA reading.
     state start () {
         pad_loaded();
@@ -532,6 +581,8 @@ state next (due: time) {
 // gravity after moving the position (MUNGRAV); this keeps the one at the integrated position,
 // less than 0.0002 m/s2 off for the ~100 m a first update moves it.
 state pass (due: time) {
+    let n = nav;
+    was = Was { v: n.v, at: n.at };
     navigate();
     goto correct(due: due);
 }
@@ -613,17 +664,21 @@ sub following(beam: $lr::Beam) -> $lr::Beam {
     return $lr::Beam::VelX;
 }
 
+// end shared: navigation
+
 // ── P64, stubbed: the switch to P66 ─────────────────────────────────────────
 
 var p64_clicks: int = 0;      // GUILD's: the switch's total when P64 began
+var handover_mass: Mass = 0.0kg;   // GUILD's: the mass P66 starts with
 
 // P63 left the engine on and the throttle at 12 000 N, about the hover thrust. Above SERVICER:
 // below it, a pass and the DSKY's keys hold GUILD's wake past its period (E1008).
-job GUILD (priority: 26, period: 200cs) {
+job GUILD (priority: 27, period: 200cs) {
     state start () {
         $dps::engine_on();
         $dps::set_thrust(value: 12_000.0N);
         p64_clicks = $lm::rod_clicks();
+        handover_mass = LM_MASS;
         commanded = Cdus { x: 0.0rev, y: 0.0rev, z: 0.0rev };
         let now = $clock::now();
         goto guild(due: now);
@@ -643,6 +698,7 @@ state guild (due: time) {
     goto wait_until(time: due + 200cs) then goto guild(due: due + 200cs);
 }
 
+// shared: rod
 // ── P66 ─────────────────────────────────────────────────────────────────────
 
 var vdg: Rate = 0.0m/s;      // ROD's: VDGVERT, the commanded rate, for the downlink
@@ -659,14 +715,18 @@ sub vertical(f: Fix, p: $pipa::Reading) -> Vel {
 job ROD (priority: 27, period: 100cs) {
     // STARTP66: hold the rate it's descending at. The click that entered P66 counts, since
     // RODCOMP adds RODCOUNT, which P64 didn't zero. The first pass runs now, on the PIPA since
-    // SERVICER's last fix: a sleep first would be a wake more a start.
+    // SERVICER's last fix: a sleep first would be a wake more a start. P64 hands over its mass,
+    // and one already dry aborts as a pass does.
     state start () {
         let p = $pipa::read();
         let hdot = vertical(f: fix, p: p);
         commanded = Cdus { x: 0.0rev, y: 0.0rev, z: 0.0rev };
         goto rodcomp(
-            vdgvert: saturate((hdot as Rate) as Cmd), clicks_seen: p64_clicks, mass: LM_MASS,
-            pulses: fix.pulses, at: fix.at, due: p.at);
+            vdgvert: saturate((hdot as Rate) as Cmd), clicks_seen: p64_clicks, mass: handover_mass,
+            pulses: fix.pulses, at: fix.at, due: p.at,
+        ) else {
+            goto abort(alarm: ALM_NO_FUEL);
+        }
     }
 }
 
@@ -730,6 +790,7 @@ job SAFING (priority: 30) {
         done;
     }
 }
+// end shared: rod
 
 // ── The DAP ─────────────────────────────────────────────────────────────────
 
@@ -745,10 +806,6 @@ var jets6: int = 0o377;
 var gp: Gp = Gp { m11: 0.0, m21: ~0.99994, m31: 0.0, m22: 0.0, m32: ~0.99994 };   // GUILD's in P64, ROD's in P66
 
 // shared: dap
-// From here to `end shared: dap` the text is examples/p66.moon's and examples/descent.moon's
-// alike, word for word (programs.rs's `p66_and_descent_share_their_code` checks it): the
-// language has no modules of a program's own to share it through yet.
-
 // The digital autopilot's attitude hold, every 100 ms in two T5 tasks that every flying program
 // lists (tests/programs/dap_hold.moon tests it in one, and says how it works): DAPREAD reads the
 // CDUs and works out the rates and the attitude error, and DAPFIRE, which the T5 round runs 5 cs
@@ -964,6 +1021,7 @@ task DAPFIRE (every: 10cs, timer: Timer::T5) {
 
 // end shared: dap
 
+// shared: trim
 // ── The GTS trim ────────────────────────────────────────────────────────────
 
 // The trim gimbal (GTS, docs/nassp.md 1b). With the CoG off the thrust axis the DPS torques the
@@ -1022,6 +1080,8 @@ sub trim() {
     }
     $dps::trim(pitch: pitch, roll: roll);
 }
+
+// end shared: trim
 
 program P64 (number: 64, abort: SAFE) { SERVICER, LRREAD, GUILD, DAPREAD, DAPFIRE }
 program P66 (number: 66, abort: SAFE) { SERVICER, LRREAD, ROD, DAPREAD, DAPFIRE }
