@@ -80,7 +80,9 @@
 //!   truth the rope can't read. `position TESTW0 TESTW1 TESTW2 m within 30 m` and `velocity
 //!   TESTW3 TESTW4 TESTW5 cm/s within 0.3 m/s` check the rope's own estimate against it: the
 //!   three words, read at the end as signed whole metres (altitude, Y, Z) or cm/s, are within
-//!   that distance of the world's position or velocity. `at TESTW6 cs` says when the estimate
+//!   that distance of the world's position or velocity; with `from X Y Z m` (`position TESTW0
+//!   TESTW1 TESTW2 m from -74317 0 502707 m within 5 m`) the words count from that point, for a
+//!   position too far out for a word. `at TESTW6 cs` says when the estimate
 //!   is for, in the rope's centiseconds: the world's state then, between its frames, rather
 //!   than at the end (where the rope has run on since it wrote the words); `at TESTW6 cs from
 //!   690 s` counts them from 690 s, for a flight longer than a word's 163 s.
@@ -296,14 +298,29 @@ fn horizontal(frame: &Frame) -> f64 {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Estimate {
     pub words: [String; 3],
+    /// What the words count from, in the world's unit: a vector too big for a word is written as
+    /// its difference from this one.
+    pub from: [f64; 3],
     /// The distance allowed, m or m/s.
     pub within: f64,
 }
 
 impl Estimate {
-    /// `A B C UNIT within N LIMIT`.
+    /// `A B C UNIT within N LIMIT`, or `A B C UNIT from X Y Z UNIT within N LIMIT`.
     fn parse(value: &str, unit: &str, limit: &str) -> Option<Self> {
         let (words, within) = value.split_once(" within ")?;
+        let (words, from) = match words.split_once(" from ") {
+            Some((words, from)) => {
+                let from: Vec<f64> = from
+                    .trim()
+                    .strip_suffix(unit)?
+                    .split_whitespace()
+                    .map(|n| n.parse::<f64>().ok())
+                    .collect::<Option<_>>()?;
+                (words, <[f64; 3]>::try_from(from).ok()?)
+            }
+            None => (words, [0.0; 3]),
+        };
         let words: Vec<&str> = words.trim().strip_suffix(unit)?.split_whitespace().collect();
         let within = within
             .trim()
@@ -313,14 +330,14 @@ impl Estimate {
             .ok()
             .filter(|n| *n >= 0.0)?;
         let words = <[&str; 3]>::try_from(words).ok()?.map(str::to_string);
-        Some(Self { words, within })
+        Some(Self { words, from, within })
     }
 
-    /// The words, each `scale` of the world's unit.
+    /// The words, each `scale` of the world's unit, plus `from`.
     fn read(&self, observation: &Observation, scale: f64) -> Result<[f64; 3], String> {
-        let mut got = [0.0; 3];
+        let mut got = self.from;
         for (got, word) in got.iter_mut().zip(&self.words) {
-            *got = f64::from(
+            *got += f64::from(
                 observation
                     .value(word)
                     .ok_or_else(|| format!("`{word}` wasn't read"))?
@@ -437,7 +454,7 @@ impl WorldBounds {
     /// m/s`, `jet-time LO .. HI s`, `trim-pitch LO .. HI deg`, `trim-roll LO .. HI deg`,
     /// `isolated-requests LO .. HI`, `holds X Y Z deg within D deg from T s [to U s]`, `turns P Q
     /// R deg/s within D deg/s from T s [to U s]`, `needles X Y Z deg within D deg from T s`,
-    /// `position A B C m within N m`, `velocity A B C cm/s within N m/s` and `at WORD cs`; several
+    /// `position A B C m [from X Y Z m] within N m`, `velocity A B C cm/s within N m/s` and `at WORD cs`; several
     /// lines add up.
     fn parse(&mut self, text: &str) -> Result<(), String> {
         for clause in text.split(',').map(str::trim).filter(|clause| !clause.is_empty()) {
@@ -1762,6 +1779,24 @@ mod tests {
         assert!(
             err.contains("is 5.831 m from the world's (92.00, 30.00, -4.00) at the end")
                 && err.contains("is 0.600 m/s from the world's"),
+            "{err}"
+        );
+
+        // With `from`, the words count from a point: 95 - 100 = -5 m from altitude 100 m.
+        let p = plan(
+            "// world: altitude 100m
+// expect-world: position A B C m from 100 30 -4 m within 5 m
+",
+        )
+        .unwrap();
+        assert_eq!(
+            p.world_end.as_ref().unwrap().position.as_ref().unwrap().from,
+            [100.0, 30.0, -4.0]
+        );
+        p.check_run(&run([-5, 4, 0, 0, 0, 0])).unwrap();
+        let err = p.check_run(&run([-5, 6, 0, 0, 0, 0])).unwrap_err();
+        assert!(
+            err.contains("(95.00, 36.00, -4.00) is 6.708 m from the world's (92.00, 30.00, -4.00)"),
             "{err}"
         );
 

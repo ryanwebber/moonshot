@@ -36,7 +36,7 @@
 // solves sin y u_x + cos y u_z = 0: two Newton steps from the last command, which moves a fraction
 // of a degree a pass.
 //
-// Simpler than Luminary: no landing radar (so navigation's altitude drifts 10 to 20 m by the
+// Simpler than Luminary: no landing radar (so navigation is 2 to 4 m out by the
 // handover), no PIPA compensation, no Moon rotation (the site is
 // fixed in stable-member axes); the state vector and the site are pad loads in stable-member
 // axes; the DAP is p66's attitude hold (tests/programs/dap_hold.moon), with no trim, so the
@@ -46,12 +46,12 @@
 //
 // This file is the flight program; descent.test.moon is its test side (docs/testing.md).
 
-type Position = vec<dp<B24, m>>;           // ±16 777 km, to 1/16 m: Luminary's lunar R
-type Velocity = vec<dp<B13, m/s>>;         // ±8192 m/s
+type Position = vec<dp<B21, m>>;           // ±2097 km, to 1/128 m (see advance)
+type Velocity = vec<dp<B11, m/s>>;         // ±2048 m/s
 type Gravity  = vec<dp<B2, m/s2>>;
 type Accel    = vec<dp<B5, m/s2>>;         // guidance's acceleration, ±32 m/s2
 type Dir      = vec<dp<B1>>;               // a unit vector
-type Step     = sp<B2, s>;                 // the time between two passes
+type Step     = dp<B2, s>;                 // the time between two passes
 type DeltaV   = dp<B8, m/s>;
 type Tgo      = dp<B10, s>;                // the time left to a target
 type Mass     = dp<B15, kg>;
@@ -70,12 +70,24 @@ const MOON_R: dp<B24, m> = 1_737_400.0m;
 
 // ── Navigation: SERVICER's average-G, as examples/servicer.moon's, without its compensation ──
 
-type Nav = { r: Position, v: Velocity, g: Gravity, pipas: vec<int>, at: time };
+type Nav = { r: Position, v: Velocity, g: Gravity, pipas: vec<int>, at: time, past: sp<B0, cs> };
 
-// Through sp<B14, cs> first: a dp<B28, cs> times 0.01 s/cs would keep dp<B22, s>, whose last bit
-// is 1/64 s, and lose up to that every pass.
-sub elapsed(from: time, to: time) -> Step {
-    return saturate(saturate(wrap(to - from) as sp<B14, cs>) as Step);
+// RODCOMP's interval, in whole cs. Through sp<B14, cs> first: a dp<B28, cs> times 0.01 s/cs would
+// keep dp<B22, s>, whose last bit is 1/64 s, and lose up to that every pass.
+sub elapsed(from: time, to: time) -> sp<B2, s> {
+    return saturate(saturate(wrap(to - from) as sp<B14, cs>) as sp<B2, s>);
+}
+
+// Navigation's interval, from the two readings' times and `past`s. Not `elapsed`: an sp<B2, s>
+// truncates to 0.24 ms, which sub-cs times now reach, and its cs-to-s factor is an sp 2.3e-5 over,
+// a relative error in every gravity integral. So the whole cs count as a plain number, times a dp
+// 0.01 s, plus the difference of the `past`s.
+const CS: dp<B-6, s> = ~0.01s;
+
+sub between(from: time, from_past: sp<B0, cs>, to: time, to_past: sp<B0, cs>) -> Step {
+    let n: sp<B14> = saturate((wrap(to - from) / 1cs) as sp<B14>);
+    let frac: dp<B-5, s> = ((to_past - from_past) as sp<B1, cs>) as dp<B-5, s>;
+    return saturate((CS * n + frac) as Step);
 }
 
 // With the reciprocal of |r|, `inv`: multiplies are cheaper than dividing, and advance's noun 63
@@ -99,14 +111,17 @@ sub counted(now: int, before: int) -> int {
 
 var nav: Nav = Nav {
     r: [0.0m, 0.0m, 0.0m], v: [0.0m/s, 0.0m/s, 0.0m/s], g: [0.0m/s2, 0.0m/s2, 0.0m/s2],
-    pipas: [0, 0, 0], at: 0cs,
+    pipas: [0, 0, 0], at: 0cs, past: 0.0cs,
 };
 
 // Noun 63's altitude above the sphere and its rate: SERVICER's to write, in advance.
 type N63 = { hdot: dp<B14, m/s>, h: dp<B24, m> };
 var n63: N63 = N63 { hdot: 0.0m/s, h: 0.0m };
 
-sub advance(dv: Velocity, dt: Step, pipas: vec<int>, at: time) -> Nav {
+// Position is B21, not Luminary's B24: each `as Position` drops the increment's bits below the
+// last toward zero, and in a steady descent that fraction is nearly the same every pass, so at B24
+// (1/16 m) it added up to 24 m over the descent, by code layout. At 1/128 m it adds up to 3.
+sub advance(dv: Velocity, dt: Step, pipas: vec<int>, at: time, past: sp<B0, cs>) -> Nav {
     let n = nav;
     let half: Step = dt / 2;
     let r = (n.r + (n.v + dv * 0.5 + n.g * half) * dt) as Position;
@@ -115,7 +130,7 @@ sub advance(dv: Velocity, dt: Step, pipas: vec<int>, at: time) -> Nav {
     let g = gravity(r: r, inv: inv);
     let v = (n.v + dv + (n.g + g) * half) as Velocity;
     n63 = N63 { hdot: saturate((dot(r, v) * inv) as dp<B14, m/s>), h: d - MOON_R };
-    return Nav { r: r, v: v, g: g, pipas: pipas, at: at };
+    return Nav { r: r, v: v, g: g, pipas: pipas, at: at, past: past };
 }
 
 sub navigate() {
@@ -126,14 +141,15 @@ sub navigate() {
         (KPIP * counted(now: p.y, before: n.pipas[1])) as DeltaV,
         (KPIP * counted(now: p.z, before: n.pipas[2])) as DeltaV,
     ];
-    nav = advance(dv: dv, dt: elapsed(from: n.at, to: p.at), pipas: [p.x, p.y, p.z], at: p.at);
+    let dt = between(from: n.at, from_past: n.past, to: p.at, to_past: p.past);
+    nav = advance(dv: dv, dt: dt, pipas: [p.x, p.y, p.z], at: p.at, past: p.past);
 }
 
 sub loaded() -> Nav {
     let r = sv.position;
     let p = $pipa::read();
     let g = gravity(r: r, inv: saturate(1.0 / abs(r)));
-    return Nav { r: r, v: sv.velocity, g: g, pipas: [p.x, p.y, p.z], at: sv.at };
+    return Nav { r: r, v: sv.velocity, g: g, pipas: [p.x, p.y, p.z], at: sv.at, past: 0.0cs };
 }
 
 job SERVICER (priority: 26, period: 200cs) {
@@ -143,7 +159,8 @@ job SERVICER (priority: 26, period: 200cs) {
         let now = $clock::now();
         let zero: Velocity = [0.0m/s, 0.0m/s, 0.0m/s];
         let n = nav;
-        nav = advance(dv: zero, dt: elapsed(from: n.at, to: now), pipas: n.pipas, at: now);
+        let dt = between(from: n.at, from_past: 0.0cs, to: now, to_past: 0.0cs);
+        nav = advance(dv: zero, dt: dt, pipas: n.pipas, at: now, past: 0.0cs);
         goto wait_until(time: now + 200cs) then goto pass(due: now + 200cs);
     }
 }

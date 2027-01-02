@@ -53,6 +53,9 @@ pub enum Symbol {
     /// `$lm::rhc`), and the jets' isolation valves (`$rcs::open`). Their logic is inverted.
     Read31,
     Read32,
+    /// Channel 4, LOSCALAR, as it is now, in A: the scaler, counting at 3200 Hz, whose low five
+    /// bits say how far into its cs the mission clock is (`$pipa::read`).
+    Readscal,
     /// The hardware the stdlib's modules read with `@asm` (docs/proposals/hardware.md): the
     /// mission clock's high word, the CDUs, the PIPAs, and the ROD switch's running total, which
     /// the runtime's MARKRUPT counts.
@@ -207,7 +210,7 @@ pub enum SymbolKind {
 }
 
 impl Symbol {
-    pub const ALL: [Symbol; 89] = [
+    pub const ALL: [Symbol; 90] = [
         Symbol::Gojam,
         Symbol::Exit,
         Symbol::Assrtval,
@@ -226,6 +229,7 @@ impl Symbol {
         Symbol::Settrim,
         Symbol::Read31,
         Symbol::Read32,
+        Symbol::Readscal,
         Symbol::Time2,
         Symbol::Cdux,
         Symbol::Cduy,
@@ -321,6 +325,7 @@ impl Symbol {
             Symbol::Settrim => "SETTRIM",
             Symbol::Read31 => "READ31",
             Symbol::Read32 => "READ32",
+            Symbol::Readscal => "READSCAL",
             Symbol::Time2 => "TIME2",
             Symbol::Cdux => "CDUX",
             Symbol::Cduy => "CDUY",
@@ -512,7 +517,7 @@ pub const fn bank_words(bank: u8) -> u32 {
 /// usage table counts them (not the bugger word after a bank's last): it fills each from the
 /// bank's start. Every program test checks a compiled program's banks against the table, these
 /// included.
-pub const RUNTIME_FIXED: [u32; 5] = [1002, 895, 960, 906, 1022];
+pub const RUNTIME_FIXED: [u32; 5] = [1002, 895, 960, 909, 1022];
 
 /// The runtime's banks that need the superbank bit, and the words of each it takes: pinball's
 /// (runtime/pinball/pinball.agc), 40 and 41, and 42, the job-context code reached by `SUPCALL`

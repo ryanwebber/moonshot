@@ -1,7 +1,7 @@
 # Proposal: hardware modules — PIPA, IMU CDUs, ROD switch, ATT HOLD, throttle
 
 Status: **approved (31 Dec 2026)** by the toolchain coordinator's review (t:9f, m_a63dmeh8o3), step 9f. It adds
-the stdlib API P66 needs (9a's gap 3) and settles semantics 13 and 18 for these five.
+the stdlib API P66 needs (9a's gap 3) and settles semantics 13 and 18 for these five. [pipa-past.md](pipa-past.md) (10e14) adds `Reading.past`.
 
 **Headline: five small stdlib calls, each a few `@asm` lines or one runtime routine.**
 

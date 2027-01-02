@@ -731,6 +731,7 @@ fn scenarios(g: &mut Gen) {
     // The ATT HOLD discrete and the RHC, and the isolation valves.
     g.call(Symbol::Read31, "", &[], &[]);
     g.call(Symbol::Read32, "", &[], &[]);
+    g.call(Symbol::Readscal, "", &[], &[]);
     g.op("CAF", "BIT13");
     g.call(Symbol::Lrmove, "", &[], &[]);
     for (variant, value) in [

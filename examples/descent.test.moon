@@ -1,10 +1,11 @@
 // world: gravity central, altitude 15000m, velocity 0 0 1694 m/s, mass 15100kg, propellant 8200kg
 // world: attitude 0 82 0 deg, cog 0.02 0.01 m, gimbal 0.3845 -0.769 deg
-// expect-world: altitude 0 .. 25 m, rate -1.5 .. -0.5 m/s, horizontal 0 .. 1 m/s
+// expect-world: altitude 27 .. 34 m, rate -1.5 .. -0.5 m/s, horizontal 0 .. 1 m/s
+// expect-world: position TESTW0 TESTW1 TESTW2 m from -74317.28 0 502707.3 m within 6 m
 // expect-world: velocity TESTW3 TESTW4 TESTW5 cm/s within 0.1 m/s, at TESTW6 cs from 760 s
 // expect-dsky: PROG 66
 // max-time: 790s
-// pad: sv = StateVector { position: [1_752_400.0m, 0.0m, 0.0m], velocity: [0.0m/s, 0.0m/s, 1_694.0m/s], at: 0cs }
+// pad: sv = StateVector { position: [1_752_400.0m, 0.0m, ~-8.47m], velocity: [~0.00798m/s, 0.0m/s, 1_694.0m/s], at: 0cs }
 // pad: RLS = [~1_663_082.72m, 0.0m, ~502_707.3m]
 // pad: LEMMASS = 15_100.0kg
 //
@@ -17,10 +18,16 @@
 // CHECK looks just after the handover, at 771 s (GUIDE's last pass is at 770.1 s): P66 has taken
 // over from P64 (ROD holds the rate it found, 1 m/s down), and navigation has the LM over the
 // site, 30 m up within 5 m and descending at 1 m/s. The `expect-world:` lines check the world
-// truly is descending at about 1 m/s with next to no horizontal speed, and that navigation's
-// velocity is the world's within 0.1 m/s. Its altitude isn't navigation's: the world's LM ends
-// 4 to 20 m up, by layout, as a read can fall up to a cs after its time tag (there's no landing
-// radar here to correct it).
+// truly is descending at about 1 m/s with next to no horizontal speed, and navigation against the world:
+// its position within 6 m (4.5 m or less in every code layout tried; as metres from the
+// site, since the coordinates don't fit a word) and its velocity within 0.1 m/s. The world's LM
+// ends 30 to 31 m up whatever the layout: where guidance puts it, with navigation about 1 m low
+// (there's no landing radar here to correct it).
+//
+// The pad's state vector is the world's 5 ms before the start, not at it: the mission clock's
+// first tick comes half a cs in (TIME1 steps halfway through the scaler's count), so the clock
+// reads k cs at (k - 0.5) cs of the world's time, and 0cs is 5 ms before the world's start. At
+// 1694 m/s, a pad taken at the start put navigation 9 m ahead.
 
 const NEAR: dp<B10, m> = 5.0m;
 
@@ -32,6 +39,10 @@ job CHECK (priority: 10) {
 
 state finish () {
     let n = nav;
+    let off = n.r - RLS;
+    $tests::set_raw(slot: 0, value: saturate((off[0] / 1m) as int));
+    $tests::set_raw(slot: 1, value: saturate((off[1] / 1m) as int));
+    $tests::set_raw(slot: 2, value: saturate((off[2] / 1m) as int));
     $tests::set_raw(slot: 3, value: saturate((n.v[0] * 100 / 1m/s) as int));
     $tests::set_raw(slot: 4, value: saturate((n.v[1] * 100 / 1m/s) as int));
     $tests::set_raw(slot: 5, value: saturate((n.v[2] * 100 / 1m/s) as int));

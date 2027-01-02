@@ -2482,7 +2482,7 @@ with `commit` (6.4).
 | `$dsky::show(verb: int, noun: Noun)` | repeatable | select a display or monitor verb and noun |
 | `$dsky::refresh()` | repeatable | update the current display |
 | `$dsky::flash(verb: int, noun: Noun) -> Key` | (open: 9.4) | flash and wait |
-| `$pipa::read() -> Reading` | repeatable | the PIPA counters, unzeroed, and the time, read together: `{ x, y, z: int, at: time }` |
+| `$pipa::read() -> Reading` | repeatable | the PIPA counters, unzeroed, and the time, read together: `{ x, y, z: int, at: time, past: sp<B0, cs> }`, `past` the read's time after `at`'s tick, in 32nds of a cs |
 | `$lr::request(beam: Beam) -> bool` | output | ask the landing radar for one beam's reading; false while one is in flight |
 | `$lr::range() -> Option<Range>`, `$lr::velocity() -> Option<Velocity>` | repeatable | the last reading of that kind, with its time, CDUs and antenna position, or `None` |
 | `$lr::antenna() -> Option<Antenna>`, `$lr::move_antenna(to: Antenna)` | repeatable, output | the antenna's position from ch33, and the command to move it (ch12 bit 13) |

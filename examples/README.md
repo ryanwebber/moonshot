@@ -146,4 +146,6 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
   [descent.test.moon](descent.test.moon), flies 771 s from 15 km in the world's central gravity
   and checks with `// expect-world:` the handover: the LM's altitude, its rate near -1 m/s and
   its horizontal speed under 1 m/s, and that the rope's velocity is the world's, at a time the
-  rope reports (`at TESTW6 cs from 760 s`).
+  rope reports (`at TESTW6 cs from 760 s`), and its position within 6 m of the world's, in
+  metres from the site (`from`). SERVICER times each PIPA read to a 32nd of a cs with
+  `$pipa::read`'s `past`.

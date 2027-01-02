@@ -31,14 +31,15 @@ fn hir() {
         dump(Stage::Hir),
         indoc! {"
             const0: const BITPERF: sp<B-3> = 0.07979583740234375 sp<B-3>
-            const1: const LSB: sp<B-1, rev> = 0.000030517578125 sp<B-1>
-            const2: const PER_REV: sp<B12> = 3276.75 sp<B12>
-            const3: const LOW_SCALE: sp<B1, ft> = 1.0789794921875 sp<B1>
-            const4: const HIGH_SCALE: sp<B3, ft> = 5.39501953125 sp<B3>
-            const5: const VX_SCALE: sp<B0, ft/s> = -0.64398193359375 sp<B0>
-            const6: const VY_SCALE: sp<B1, ft/s> = 1.2119140625 sp<B1>
-            const7: const VZ_SCALE: sp<B0, ft/s> = 0.8668212890625 sp<B0>
-            const8: const BIAS: int = 12288
+            const1: const TICK: sp<B0, cs> = 0.03125 sp<B0>
+            const2: const LSB: sp<B-1, rev> = 0.000030517578125 sp<B-1>
+            const3: const PER_REV: sp<B12> = 3276.75 sp<B12>
+            const4: const LOW_SCALE: sp<B1, ft> = 1.0789794921875 sp<B1>
+            const5: const HIGH_SCALE: sp<B3, ft> = 5.39501953125 sp<B3>
+            const6: const VX_SCALE: sp<B0, ft/s> = -0.64398193359375 sp<B0>
+            const7: const VY_SCALE: sp<B1, ft/s> = 1.2119140625 sp<B1>
+            const8: const VZ_SCALE: sp<B0, ft/s> = 0.8668212890625 sp<B0>
+            const9: const BIAS: int = 12288
             global0: var step: int in 0..2 = 0
             global1: var shown_x: int = 0
             global2: var shown_y: int = 0
@@ -106,6 +107,9 @@ fn hir() {
                 var l1 y: int = 0
                 var l2 z: int = 0
                 var l3 at: dp<B28, cs> = 0.0 dp<B28>
+                var l4 again: dp<B28, cs> = 0.0 dp<B28>
+                var l5 scaler: int = 0
+                var l6 low: int = 31
                 @asm(effect: repeatable) INHINT
                 @asm(effect: repeatable) CA PIPAX
                 @asm(effect: repeatable) TS (l0)
@@ -115,8 +119,20 @@ fn hir() {
                 @asm(effect: repeatable) TS (l2)
                 @asm(effect: repeatable) DCA TIME2
                 @asm(effect: repeatable) DXCH (l3)
+                @asm(effect: repeatable) TC READSCAL
+                @asm(effect: repeatable) MASK (l6)
+                @asm(effect: repeatable) XCH (l5)
+                @asm(effect: repeatable) DCA TIME2
+                @asm(effect: repeatable) DXCH (l4)
                 @asm(effect: repeatable) RELINT
-                return Reading { x: l0, y: l1, z: l2, at: l3 }
+                if (l4 != l3) {
+                    return Reading { x: l0, y: l1, z: l2, at: l3, past: 0.96875 sp<B0> }
+                }
+                var l7 ticks: int = (l5 - 16)
+                if (l7 < 0) {
+                    l7 = (l7 + 32)
+                }
+                return Reading { x: l0, y: l1, z: l2, at: l3, past: as<sp<B0, cs>>((0.03125 sp<B0> * l7)) }
             fn10: sub $imu::ones(l0 raw: sp<B-1, rev>) -> sp<B-1, rev>
                 if (l0 < 0.0 sp<B-1>) {
                     return wrap(l0 - 0.000030517578125 sp<B-1>)
@@ -816,12 +832,22 @@ fn mir() {
                 s1: int  // var y
                 s2: int  // var z
                 s3: dp<B28, cs>  // var at
-                s4: Reading  // temp
+                s4: dp<B28, cs>  // var again
+                s5: int  // var scaler
+                s6: int  // var low
+                s7: Reading  // temp
+                s8: int  // var ticks
+                s9: Reading  // temp
+                s10: sp<B0, cs>  // temp
+                s11: dp<B14, cs>  // temp
               bb0:
                 s0 = 0
                 s1 = 0
                 s2 = 0
                 s3 = 0.0 dp<B28>
+                s4 = 0.0 dp<B28>
+                s5 = 0
+                s6 = 31
                 asm(repeatable) INHINT
                 asm(repeatable) CA PIPAX
                 asm(repeatable) TS (s0)
@@ -831,13 +857,37 @@ fn mir() {
                 asm(repeatable) TS (s2)
                 asm(repeatable) DCA TIME2
                 asm(repeatable) DXCH (s3)
+                asm(repeatable) TC READSCAL
+                asm(repeatable) MASK (s6)
+                asm(repeatable) XCH (s5)
+                asm(repeatable) DCA TIME2
+                asm(repeatable) DXCH (s4)
                 asm(repeatable) RELINT
-                s4[0] = s0
-                s4[1] = s1
-                s4[2] = s2
-                s4[3] = s3
-                return s4
+                if s4 != s3 goto bb1 else bb2
               bb1:
+                s7[0] = s0
+                s7[1] = s1
+                s7[2] = s2
+                s7[3] = s3
+                s7[5] = 0.96875 sp<B0>
+                return s7
+              bb2:
+                s8 = sub.checked s5, 16
+                if s8 < 0 goto bb4 else bb5
+              bb3:
+                goto bb2
+              bb4:
+                s8 = add.checked s8, 32
+                goto bb5
+              bb5:
+                s11 = mul 0.03125 sp<B0>, s8
+                s9[5] = convert.checked s11
+                s9[0] = s0
+                s9[1] = s1
+                s9[2] = s2
+                s9[3] = s3
+                return s9
+              bb6:
                 unreachable
             body10: sub $imu::ones(s0) -> sp<B-1, rev>
                 s0: sp<B-1, rev>  // param raw

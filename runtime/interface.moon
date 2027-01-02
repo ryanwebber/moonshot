@@ -45,6 +45,13 @@ extern fn $runtime::channel32() -> int {
     interrupts: any, result: A,
 }
 
+// Channel 4, LOSCALAR, as it is now, in A, for `$pipa::read`: the scaler, whose low five bits count
+// the 3200 Hz steps into the mission clock's cs.
+extern fn $runtime::scaler() -> int {
+    label: READSCAL, cost: 6mct, contexts: any,
+    interrupts: any, result: A,
+}
+
 // Outputs (semantics 13). Entries that name the same latch are one output, with one writer.
 
 extern output $dps::engine_on() {
