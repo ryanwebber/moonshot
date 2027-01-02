@@ -1,0 +1,258 @@
+yaAGC: `world` sends the PIPAs' pulses at the cycles they accrue.
+
+`world` put a frame's PIPA pulses into PIPAX, PIPAY and PIPAZ in one
+lump at the frame's end, so a read saw the velocity up to a frame old,
+by where in the frame it fell: navigation drifted with code layout.
+Now `world N:F:L,N:F:L,N:F:L CX,CY,CZ` schedules each axis's N pulses
+for the frame to come, spread evenly from F to L cycles from now, and
+the engine puts each in at its cycle (PipaSend). The harness steps its
+world a frame ahead to know them. The world's answer (what THRUST and
+ALTM drained, channels 5, 6, 11, 12 and 30, the FDAI needles) moves to
+the stop that ends the frame: `until-cycle N world` prints it just
+before `Stopped at cycle N.`, so the harness has it before it steps
+the next frame. `world` itself answers `World.`. Reset drops the
+pulses still to go.
+
+diff --git a/yaAGC/agc_debugger.c b/yaAGC/agc_debugger.c
+index 6a70658..a9bed25 100644
+--- a/yaAGC/agc_debugger.c
++++ b/yaAGC/agc_debugger.c
+@@ -96,6 +96,7 @@ int NumFromFiles = 1;
+ static char s1[129], s2[129], s3[129], s4[129], s5[129], s6[129];	// moonshot: s6 for radar
+ static int BreakPending = 0;
+ uint64_t DbgStopCycle = 0;	// moonshot: see `until-cycle`
++int DbgStopWorld = 0;	// moonshot: see `until-cycle`
+ static int StoppedAtInstruction = 0;	// moonshot: see `at-cycle`
+ 
+ /* moonshot: `rewind` leaves the AGC stopped at the checkpoint's instruction,
+@@ -253,6 +254,9 @@ DbgHasBreakEvent ()
+ 	  if (DbgStopCycle && Debugger.State->CycleCounter >= DbgStopCycle)
+ 	    {
+ 	      DbgStopCycle = 0;
++	      if (DbgStopWorld)
++		WorldAnswer (Debugger.State);
++	      DbgStopWorld = 0;
+ 	      printf ("Stopped at cycle " FORMAT_64U ".\n",
+ 		      (unsigned long long) Debugger.State->CycleCounter);
+ 	      BreakFlag = 1;
+diff --git a/yaAGC/agc_debugger.h b/yaAGC/agc_debugger.h
+index b59d761..55560ea 100644
+--- a/yaAGC/agc_debugger.h
++++ b/yaAGC/agc_debugger.h
+@@ -73,6 +73,7 @@ extern int NumFromFiles;
+ extern char agcPrompt[16];
+ extern int LogCount;
+ extern uint64_t DbgStopCycle;   /* moonshot */
++extern int DbgStopWorld;        /* moonshot */
+ extern int DbgTrace;            /* moonshot */
+ extern void DbgTakeTimed (void);  /* moonshot: see `at-cycle` */
+ extern int DbgTimedDue (void);    /* moonshot */
+diff --git a/yaAGC/agc_engine.c b/yaAGC/agc_engine.c
+index 67d6b61..6099a23 100644
+--- a/yaAGC/agc_engine.c
++++ b/yaAGC/agc_engine.c
+@@ -596,6 +596,52 @@ int RadarCount[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+ // `world` reports them; reset zeroes them.
+ int NeedlePulses[3] = { 0, 0, 0 };
+ 
++// moonshot: the PIPA pulses `world` schedules, each at the cycle it accrues, as the PIPAs count
++// them. For each axis, PipaCount pulses (PINC, or MINC when PipaMinus) spread evenly from cycle
++// PipaFirst to PipaLast, of which PipaSent have gone in; PipaNextDue is the soonest one still
++// to go, or ~0 for none. Reset drops them.
++int PipaCount[3] = { 0, 0, 0 }, PipaSent[3] = { 0, 0, 0 }, PipaMinus[3] = { 0, 0, 0 };
++uint64_t PipaFirst[3], PipaLast[3];
++uint64_t PipaNextDue = ~(uint64_t) 0;
++
++static uint64_t
++PipaDue (int Axis)
++{
++  int n = PipaCount[Axis];
++  if (n <= 1)
++    return PipaFirst[Axis];
++  return PipaFirst[Axis] + (PipaLast[Axis] - PipaFirst[Axis]) * PipaSent[Axis] / (n - 1);
++}
++
++// Sends the scheduled pulses due by now, or all of them if All.
++void
++PipaSend (agc_t * State, int All)
++{
++  int Axis;
++
++  PipaNextDue = ~(uint64_t) 0;
++  for (Axis = 0; Axis < 3; Axis++)
++    {
++      while (PipaSent[Axis] < PipaCount[Axis] && (All || PipaDue (Axis) <= State->CycleCounter))
++	{
++	  UnprogrammedIncrement (State, RegPIPAX + Axis, PipaMinus[Axis] ? 2 : 0);
++	  PipaSent[Axis]++;
++	}
++      if (PipaSent[Axis] < PipaCount[Axis] && PipaDue (Axis) < PipaNextDue)
++	PipaNextDue = PipaDue (Axis);
++    }
++}
++
++void
++PipaDrop (void)
++{
++  int Axis;
++
++  for (Axis = 0; Axis < 3; Axis++)
++    PipaCount[Axis] = PipaSent[Axis] = 0;
++  PipaNextDue = ~(uint64_t) 0;
++}
++
+ // Sends the whole of the counter at Address out on Channel and zeroes it, if channel 14's
+ // DriveBit is set and it holds anything: it logs the value, ones' complement as it was, and
+ // adds it to *Sum as a signed number.
+@@ -2563,6 +2609,9 @@ agc_engine (agc_t * State)
+       DrainCounter (State, 055, 010, 0142, &DrainedThrust);
+       DrainCounter (State, RegALTM, 04, 0143, &DrainedAltm);
+     }
++  // moonshot: the PIPA pulses `world` scheduled for this cycle.
++  if (State->CycleCounter >= PipaNextDue)
++    PipaSend (State, 0);
+ 
+   //----------------------------------------------------------------------
+   // Okay, here's the stuff that actually has to do with decoding instructions.
+diff --git a/yaAGC/agc_engine.h b/yaAGC/agc_engine.h
+index d25dc64..88e5dce 100644
+--- a/yaAGC/agc_engine.h
++++ b/yaAGC/agc_engine.h
+@@ -559,6 +559,11 @@ extern uint64_t TimerCycles;       /* moonshot: the MCTs the timers' increments
+ extern uint16_t MarkTable[0200000]; /* moonshot: marks, see `mark-file` */
+ extern int MarksOn, MarkWord;
+ extern int DrainOn, DrainedThrust, DrainedAltm;	/* moonshot: `drain`, `world` */
++extern int PipaCount[3], PipaSent[3], PipaMinus[3];	/* moonshot: `world`'s PIPA pulses */
++extern uint64_t PipaFirst[3], PipaLast[3], PipaNextDue;
++void PipaSend (agc_t * State, int All);
++void PipaDrop (void);
++void WorldAnswer (agc_t * State);	/* moonshot: `until-cycle N world` */
+ extern int NeedlePulses[3];	/* moonshot: `world` */
+ extern int DownruptOff;	/* moonshot: `downrupt` */
+ extern int RadarCount[8];	/* moonshot: `radar`, RNRAD for each select */
+diff --git a/yaAGC/agc_gdbmi.c b/yaAGC/agc_gdbmi.c
+index 4f63e3b..164daf8 100644
+--- a/yaAGC/agc_gdbmi.c
++++ b/yaAGC/agc_gdbmi.c
+@@ -2064,19 +2064,23 @@ GdbmiHandleQuit (int i)
+ }
+ 
+ /**
+- * moonshot: until-cycle N. The next run stops at the first instruction at or
+- * after cycle N (as `info cycles` counts), if no breakpoint stops it first.
++ * moonshot: until-cycle N [world]. The next run stops at the first instruction at or
++ * after cycle N (as `info cycles` counts), if no breakpoint stops it first. With `world`, the
++ * stop first prints the world's answer (WorldAnswer): it ends the world's frame.
+  */
+ static GdbmiResult
+ GdbmiHandleUntilCycle (int i)
+ {
+   unsigned long long Cycle;
+ 
+-  if (1 != sscanf (s + i, "%llu", &Cycle))
+-    printf ("Usage: until-cycle N\n");
++  char World[8] = "";
++
++  if (1 > sscanf (s + i, "%llu %7s", &Cycle, World) || (*World && strcmp (World, "WORLD")))
++    printf ("Usage: until-cycle N [world]\n");
+   else
+     {
+       DbgStopCycle = Cycle;
++      DbgStopWorld = (*World != 0);
+       printf ("Will stop at cycle %llu.\n", Cycle);
+     }
+   return (GdbmiCmdDone);
+@@ -2391,6 +2395,8 @@ GdbmiHandleReset (int i)
+   NumBreakpoints = 0;
+   gdbmi_break_id = 0;
+   DbgStopCycle = 0;
++  DbgStopWorld = 0;
++  PipaDrop ();	// moonshot: and the PIPA pulses still to go
+   NumTimed = 0;
+   CheckpointEvery = 0;	// moonshot: but the checkpoints stay, for `rewind`
+   DbgTrace = 0;
+@@ -2584,33 +2590,61 @@ GdbmiHandleDownrupt (int i)
+ }
+ 
+ /**
+- * moonshot: world DX,DY,DZ CX,CY,CZ. One exchange with a world outside the AGC, as NASSP's LM
+- * makes once a frame: CX, CY and CZ (octal) straight into CDUX, CDUY and CDUZ, as NASSP's IMU
+- * writes its gimbal angles; DX, DY and DZ (decimal) pulses into PIPAX, PIPAY and PIPAZ (PINC for
+- * a positive count, MINC for a negative); then the answer: what THRUST and ALTM drained since the
+- * last `world` (signed, decimal), channels 5, 6, 11, 12 and 30 (octal) and the FDAI needles
+- * (NeedlePulses: signed CDU command pulses, decimal), as `World THRUST T ALTM A CH5 C CH6 C CH11
+- * C CH12 C CH30 C NEEDLES X,Y,Z`. Commas, not spaces, between the numbers: the debugger keeps
+- * only the first five words of a command (DbgNormalizeCmdString).
++ * moonshot: world X,Y,Z CX,CY,CZ. One frame's exchange with a world outside the AGC, as NASSP's
++ * LM makes once a frame: CX, CY and CZ (octal) straight into CDUX, CDUY and CDUZ, as NASSP's IMU
++ * writes its gimbal angles, and the PIPAs' pulses for the frame to come, each at the cycle it
++ * accrues. X, Y and Z are each N:F:L (decimal): N pulses into PIPAX, PIPAY or PIPAZ (PINC for a
++ * positive N, MINC for a negative), spread evenly from F to L cycles from now (a pulse due
++ * before now goes in at once). Pulses of an earlier `world` still to go go in first. The answer
++ * is `World`; the world's answer proper comes at the stop of `until-cycle N world`
++ * (WorldAnswer), where the world's frame ends. Commas and colons, not spaces, between the
++ * numbers: the debugger keeps only the first five words of a command (DbgNormalizeCmdString).
+  */
+ static GdbmiResult
+ GdbmiHandleWorld (int i)
+ {
+-  int Pulses[3], Cdus[3], Axis, n;
++  int Pulses[3], First[3], Last[3], Cdus[3], Axis;
+ 
+-  if (6 != sscanf (s + i, "%d,%d,%d %o,%o,%o", &Pulses[0], &Pulses[1], &Pulses[2],
+-		   &Cdus[0], &Cdus[1], &Cdus[2])
++  if (12 != sscanf (s + i, "%d:%d:%d,%d:%d:%d,%d:%d:%d %o,%o,%o", &Pulses[0], &First[0], &Last[0],
++		    &Pulses[1], &First[1], &Last[1], &Pulses[2], &First[2], &Last[2],
++		    &Cdus[0], &Cdus[1], &Cdus[2])
+       || (Cdus[0] | Cdus[1] | Cdus[2]) & ~077777)
+     {
+-      printf ("Usage: world DX,DY,DZ CX,CY,CZ (decimal pulses into PIPAX, PIPAY, PIPAZ; octal "
+-	      "words for CDUX, CDUY, CDUZ).\n");
++      printf ("Usage: world N:F:L,N:F:L,N:F:L CX,CY,CZ (decimal pulses into PIPAX, PIPAY, PIPAZ "
++	      "from F to L cycles from now; octal words for CDUX, CDUY, CDUZ).\n");
+       return (GdbmiCmdDone);
+     }
+   for (Axis = 0; Axis < 3; Axis++)
+     State->Erasable[0][RegCDUX + Axis] = Cdus[Axis];
++  PipaSend (State, 1);
+   for (Axis = 0; Axis < 3; Axis++)
+-    for (n = 0; n < abs (Pulses[Axis]); n++)
+-      UnprogrammedIncrement (State, RegPIPAX + Axis, Pulses[Axis] < 0 ? 2 : 0);
++    {
++      int64_t Now = (int64_t) State->CycleCounter;
++      int64_t F = Now + First[Axis], L = Now + Last[Axis];
++      if (F < Now)
++	F = Now;
++      if (L < F)
++	L = F;
++      PipaCount[Axis] = abs (Pulses[Axis]);
++      PipaSent[Axis] = 0;
++      PipaMinus[Axis] = Pulses[Axis] < 0;
++      PipaFirst[Axis] = (uint64_t) F;
++      PipaLast[Axis] = (uint64_t) L;
++    }
++  PipaSend (State, 0);
++  printf ("World.\n");
++  return (GdbmiCmdDone);
++}
++
++/**
++ * moonshot: the world's answer, at the stop that ends its frame (`until-cycle N world`): what
++ * THRUST and ALTM drained since the last answer (signed, decimal), channels 5, 6, 11, 12 and 30
++ * (octal) and the FDAI needles (NeedlePulses: signed CDU command pulses, decimal), as `World
++ * THRUST T ALTM A CH5 C CH6 C CH11 C CH12 C CH30 C NEEDLES X,Y,Z`.
++ */
++void
++WorldAnswer (agc_t * State)
++{
+   printf ("World THRUST %d ALTM %d CH5 %05o CH6 %05o CH11 %05o CH12 %05o CH30 %05o NEEDLES %d,%d,%d\n",
+ 	  DrainedThrust, DrainedAltm, State->InputChannel[05] & 077777,
+ 	  State->InputChannel[06] & 077777, State->InputChannel[011] & 077777,
+@@ -2618,7 +2652,6 @@ GdbmiHandleWorld (int i)
+ 	  NeedlePulses[0], NeedlePulses[1], NeedlePulses[2]);
+   DrainedThrust = 0;
+   DrainedAltm = 0;
+-  return (GdbmiCmdDone);
+ }
+ 
+ /**

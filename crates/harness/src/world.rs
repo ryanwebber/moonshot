@@ -1,13 +1,17 @@
 //! The test world: an LM outside the rope, coupled to the AGC as NASSP couples them
 //! (docs/nassp.md sections 1 and 2), so the rope a test flies here is the one that flies there.
 //!
-//! The harness runs the AGC a frame at a time, [`FRAME`] MCTs (NASSP at 60 fps), and after each
-//! one makes a single `world` exchange with yaAGC (patches 0025, 0029, 0031 and 0033):
+//! The harness runs the AGC a frame at a time, [`FRAME`] MCTs (NASSP at 60 fps), and at the end
+//! of each one makes a single exchange with yaAGC (patches 0025, 0029, 0031, 0033 and 0036):
 //!
-//! 1. The LM moves and turns over the frame under the thrust the DECA commanded and the jets
-//!    the ATCA sampled at the end of the last one. Its gimbal angles go into CDUX, CDUY and CDUZ
-//!    as words, and its PIPAs' whole pulses for the frame into PIPAX, PIPAY and PIPAZ in one
-//!    lump, as NASSP's IMU sends them. The fraction of a pulse waits for the next frame.
+//! 1. The LM moves and turns over the frame to come under the thrust the DECA commands and the
+//!    jets the ATCA sampled now, as they stay all frame. Its gimbal angles as they are now go
+//!    into CDUX, CDUY and CDUZ as words, and its PIPAs' whole pulses for the frame to come into
+//!    PIPAX, PIPAY and PIPAZ, each at the cycle it accrues: an axis counts at a steady rate over
+//!    the frame, so its pulses come evenly from the first to the last. NASSP's IMU sends them in
+//!    one lump a frame, but then a read sees the velocity up to a frame old, by where in the
+//!    frame it falls, and navigation's position drifts by that lag times the Δv, with the code's
+//!    layout. The fraction of a pulse waits for the next frame.
 //! 2. What the rope drained from THRUST during the frame (`drain on`: the whole counter goes out
 //!    as channel 0142 while channel 14 bit 4 is set) reaches the DECA, which adds
 //!    [`VOLTS_PER_PULSE`] a pulse to its command, clamped to 0..[`MAX_VOLTS`], and drops it to 0
@@ -16,7 +20,9 @@
 //!    the DECA the trim gimbal's drive bits in channel 12 ([`TRIM_BITS`]).
 //!
 //! So a throttle or jet command acts on the frame after the one it was written in, as in NASSP,
-//! where the DPS, the ATCA and the DECA step after the IMU.
+//! where the DPS, the ATCA and the DECA step after the IMU. yaAGC answers for the frame at the
+//! stop that ends it (`until-cycle N world`), so the world can step the next one before the run
+//! goes on.
 //!
 //! **Translation** is a point mass in the stable member's axes, over a flat Moon: X is up
 //! (altitude), Y and Z are horizontal. Lunar gravity pulls along −X. The DPS thrusts along the
@@ -242,8 +248,8 @@ const LR_POSITION_COMMAND: u16 = 0o10000;
 
 /// What the landing radar answers: the RNRAD count the next RADARUPT loads for each LR select
 /// (`None` leaves RNRAD as it was), and channel 33's LR discretes (bits 5-9, as the AGC reads
-/// them; `None` leaves them). Patch 0028's `radar` command, from the world each frame or from a
-/// test's `// radar:` line once.
+/// them; `None` leaves them). Patch 0028's `radar` command, from the world at each frame's end
+/// or from a test's `// radar:` line once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Radar {
     /// Selects 4, 5 and 6: velocity X, Y and Z.
@@ -301,15 +307,6 @@ impl Radar {
             }
         }
         Ok(radar)
-    }
-}
-
-/// Reads yaAGC's answer to `radar`: `Radar CH12 C CH13 C CH33 C`, octal. Returns channel 12.
-pub(crate) fn parse_radar_answer(answer: &str) -> Option<u16> {
-    let line = answer.lines().find(|line| line.starts_with("Radar CH12 "))?;
-    match line.split_whitespace().collect::<Vec<_>>()[..] {
-        ["Radar", "CH12", ch12, "CH13", _, "CH33", _] => u16::from_str_radix(ch12, 8).ok(),
-        _ => None,
     }
 }
 
@@ -626,6 +623,9 @@ pub struct World {
     pub needles: [i32; 3],
     /// PIPA counts not yet sent: each under a pulse.
     remainder: [f64; 3],
+    /// When the last step's first and last pulse of each axis accrued, s since the run began:
+    /// its pulses come evenly between them ([`Self::pulse_cycles`]).
+    pulse_times: [(f64, f64); 3],
     lm: Lm,
     /// The cycle the world was last stepped to.
     cycle: u64,
@@ -737,6 +737,7 @@ impl World {
             antenna_to_two: false,
             needles: [0; 3],
             remainder: [0.0; 3],
+            pulse_times: [(0.0, 0.0); 3],
             lm: lm.clone(),
             cycle: 0,
         }
@@ -890,16 +891,38 @@ impl World {
             self.antenna_angle = (self.antenna_angle - LR_DRIVE_RATE * dt).max(0.0);
         }
 
+        // Each axis counts at a steady rate over the step, so its pulses come evenly: the k-th
+        // when the count, from the remainder, reaches k (or −k).
         let mut pulses = [0; 3];
         for axis in 0..3 {
             let counted = self.lm.pipa_bias[axis] * dt + sensed[axis] * (1.0 - self.lm.pipa_scale[axis] * 1e-6);
-            let counts = self.remainder[axis] + counted / PIPA_PULSE;
+            let rate = counted / PIPA_PULSE;
+            let start = self.remainder[axis];
+            let counts = start + rate;
             #[allow(clippy::cast_possible_truncation)]
             let whole = counts.trunc() as i32;
             pulses[axis] = whole;
             self.remainder[axis] = counts - f64::from(whole);
+            let at = |k: i32| {
+                let reached = f64::from(k) - start;
+                from + (reached / rate).clamp(0.0, 1.0) * dt
+            };
+            self.pulse_times[axis] = if whole == 0 {
+                (to, to)
+            } else {
+                (at(whole.signum()), at(whole))
+            };
         }
         (pulses, thrust)
+    }
+
+    /// The cycles the last [`Self::step`]'s first and last pulse of each axis accrued at,
+    /// rounded: the rest come evenly between them.
+    #[must_use]
+    pub fn pulse_cycles(&self) -> [(u64, u64); 3] {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let cycle = |time: f64| (time * CYCLES_PER_SECOND).round() as u64;
+        self.pulse_times.map(|(first, last)| (cycle(first), cycle(last)))
     }
 
     /// The DECA and the ATCA take yaAGC's answer: what THRUST drained, the engine's channels
@@ -1565,6 +1588,42 @@ mod tests {
     }
 
     #[test]
+    fn the_pulses_come_at_the_cycles_they_accrue() {
+        // On the ground X counts lunar g steadily, a pulse every PIPA_PULSE / LUNAR_G s: each
+        // frame's first and last fall within it, and the gaps between them, within a frame and
+        // across frames, are that period (to the cycle the rounding costs).
+        let lm = Lm {
+            altitude: 0.0,
+            ..Lm::default()
+        };
+        let mut world = World::new(&lm);
+        let period = PIPA_PULSE / LUNAR_G * CYCLES_PER_SECOND;
+        let mut last: Option<u64> = None;
+        for frame in 1..=60 {
+            let pulses = world.step(frame * FRAME).0[0];
+            let (first, end) = world.pulse_cycles()[0];
+            assert!(pulses > 0);
+            assert!(
+                ((frame - 1) * FRAME..=frame * FRAME).contains(&first),
+                "{first} in frame {frame}"
+            );
+            assert!((first..=frame * FRAME).contains(&end), "{end} in frame {frame}");
+            #[allow(clippy::cast_precision_loss)]
+            let spread = (end - first) as f64;
+            assert!(
+                (spread - period * f64::from(pulses - 1)).abs() <= 1.0,
+                "frame {frame}: {spread}"
+            );
+            if let Some(last) = last {
+                #[allow(clippy::cast_precision_loss)]
+                let gap = (first - last) as f64;
+                assert!((gap - period).abs() <= 1.0, "frame {frame}: {gap} after the last");
+            }
+            last = Some(end);
+        }
+    }
+
+    #[test]
     fn central_gravity_pulls_towards_the_centre() {
         let lm = Lm {
             altitude: 3000.0,
@@ -1775,8 +1834,6 @@ mod tests {
         assert!(Radar::parse("discretes 1").is_err());
         assert!(Radar::parse("velocity 1 2").is_err());
         assert!(Radar::parse("bearing 3").is_err());
-        assert_eq!(parse_radar_answer("Radar CH12 10000 CH13 00017 CH33 77057\n"), Some(0o10000));
-        assert_eq!(parse_radar_answer("Usage: radar VX VY VZ RANGE [BITS]\n"), None);
         assert_eq!(Lm::parse("antenna 1").unwrap().antenna, Antenna::One);
         assert!(Lm::parse("antenna 3").is_err());
     }

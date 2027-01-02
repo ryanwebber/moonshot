@@ -735,24 +735,24 @@ fn run_script(
         }
         batch.push("marks on".to_string(), "Marks on.");
     }
-    // The world steps at the end of each frame, at the first stop at or after it, and its
-    // `world` exchange goes with the `cont` after that stop.
+    // The world ends each frame at the first stop at or after it, where yaAGC answers for the
+    // frame (`until-cycle N world`). It takes the answer and steps a frame ahead, and its `world`
+    // exchange, with the `cont` after that stop, sends the PIPAs' pulses for the frame to come,
+    // each at the cycle it accrues, and the gimbals as they are now.
     let mut world = script.world.as_ref().map(World::new);
     let mut next_frame = world.as_ref().map(|_| world::FRAME);
-    let mut stepped: Option<([i32; 3], [u16; 3], f64)> = None;
-    if let (Some(lm), Some(world)) = (&script.world, &world) {
+    let mut stepped: Option<([i32; 3], f64)> = None;
+    if let (Some(lm), Some(world)) = (&script.world, &mut world) {
         batch.push("drain on".to_string(), "Drain on.");
-        // The gimbals are where the LM starts, before the first frame writes them.
-        for (cdu, word) in (0o32..).zip(world.cdus()) {
-            batch.push(format!("poke {cdu:o} {word:o}"), "Poked");
-        }
         if lm.armed {
             batch.push(format!("inject 30 {:o}", world::ARMED_CHANNEL30), "Injected");
         }
+        stepped = Some(step_world(&mut batch, world, 0, world::FRAME));
     }
-    // The radar's first answer: the world's at the start, or the script's for the whole run.
-    let radar = world.as_ref().map(World::radar).or(script.radar);
-    if let Some(radar) = radar {
+    // Without a world, the script's radar answers the whole run.
+    if world.is_none()
+        && let Some(radar) = script.radar
+    {
         batch.push(radar.command(), "Radar CH12 ");
     }
     let stop = script.stop.as_deref();
@@ -784,9 +784,9 @@ fn run_script(
         batch.push(format!("checkpoint-every {every}"), "Checkpoints every ");
     }
     // yaAGC keeps one stop cycle: the next frame, or the end of the run.
-    let stop_at_next = |batch: &mut Batch, next_frame: Option<u64>| {
-        let target = next_frame.map_or(script.max_cycles, |frame| frame.min(script.max_cycles));
-        batch.push(format!("until-cycle {target}"), "");
+    let stop_at_next = |batch: &mut Batch, next_frame: Option<u64>| match next_frame {
+        Some(frame) if frame <= script.max_cycles => batch.push(format!("until-cycle {frame} world"), ""),
+        _ => batch.push(format!("until-cycle {}", script.max_cycles), ""),
     };
     stop_at_next(&mut batch, next_frame);
     batch.push("run".to_string(), "");
@@ -803,19 +803,21 @@ fn run_script(
             )
         })?;
         observation.cycles = cycle;
-        if let (Some(world), Some((pulses, cdus, thrust))) = (&mut world, stepped.take()) {
-            let answer = answers
-                .iter()
-                .find_map(|answer| world::parse_answer(answer))
-                .context("the batch had a `world` exchange but no answer to it (is .agc-tools stale?)")?;
+        // The frame's end: the world takes yaAGC's answer for it.
+        let frame_end = world::parse_answer(&answer);
+        if let (Some(world), Some(reply)) = (&mut world, &frame_end) {
+            let (pulses, thrust) = stepped.take().context("a frame ended that the world never stepped")?;
             world.valves(channel32(&script.events, cycle));
-            world.exchange(&answer);
-            let channel12 = answers
-                .iter()
-                .find_map(|answer| world::parse_radar_answer(answer))
-                .context("the batch had a `radar` exchange but no answer to it")?;
-            world.antenna_command(channel12);
-            observation.world.push(world.frame(pulses, cdus, thrust, answer.thrust));
+            world.exchange(reply);
+            world.antenna_command(reply.channel12);
+            observation
+                .world
+                .push(world.frame(pulses, world.cdus(), thrust, reply.thrust));
+        } else if next_frame.is_some_and(|at| cycle >= at) && answer.contains("Stopped at cycle") {
+            bail!(
+                "a frame ended without the world's answer (is .agc-tools stale?): {}",
+                answer.trim()
+            );
         }
         // A breakpoint and the stop cycle can fall on the same instruction: yaAGC reports both.
         let label = breakpoint_label(&answer);
@@ -866,14 +868,9 @@ fn run_script(
             if let (Some(world), Some(at)) = (&mut world, next_frame)
                 && cycle >= at
             {
-                let (pulses, thrust) = world.step(cycle);
-                let [x, y, z] = pulses;
-                let cdus = world.cdus();
-                let [cx, cy, cz] = cdus;
-                batch.push(format!("world {x},{y},{z} {cx:o},{cy:o},{cz:o}"), "World THRUST ");
-                batch.push(world.radar().command(), "Radar CH12 ");
-                stepped = Some((pulses, cdus, thrust));
-                next_frame = Some((cycle / world::FRAME + 1) * world::FRAME);
+                let next = (cycle / world::FRAME + 1) * world::FRAME;
+                stepped = Some(step_world(&mut batch, world, cycle, next));
+                next_frame = Some(next);
             }
             stop_at_next(&mut batch, next_frame);
         }
@@ -898,6 +895,24 @@ fn run_script(
         observation.symbols.push((symbol.clone(), word));
     }
     Ok((observation, last))
+}
+
+/// At cycle `now`, where a frame ends: the `world` and `radar` exchanges for the world as it is,
+/// then the world stepped to the frame's end at `to`, whose PIPA pulses the `world` exchange
+/// sends, each at the cycle it accrues. Returns the pulses and the DPS's thrust for the frame.
+fn step_world(batch: &mut Batch, world: &mut World, now: u64, to: u64) -> ([i32; 3], f64) {
+    let [cx, cy, cz] = world.cdus();
+    let radar = world.radar();
+    let (pulses, thrust) = world.step(to);
+    #[allow(clippy::cast_possible_wrap)]
+    let from_now = |cycle: u64| cycle as i64 - now as i64;
+    let [x, y, z] = std::array::from_fn(|axis| {
+        let (first, last) = world.pulse_cycles()[axis];
+        format!("{}:{}:{}", pulses[axis], from_now(first), from_now(last))
+    });
+    batch.push(format!("world {x},{y},{z} {cx:o},{cy:o},{cz:o}"), "World.");
+    batch.push(radar.command(), "Radar CH12 ");
+    (pulses, thrust)
 }
 
 /// Commands to send in one write, each with text its answer must contain (`""` for any).

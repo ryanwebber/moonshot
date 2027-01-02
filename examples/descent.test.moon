@@ -1,6 +1,6 @@
 // world: gravity central, altitude 15000m, velocity 0 0 1694 m/s, mass 15100kg, propellant 8200kg
 // world: attitude 0 82 0 deg, cog 0.02 0.01 m, gimbal 0.3845 -0.769 deg
-// expect-world: altitude 0 .. 35 m, rate -1.5 .. -0.5 m/s, horizontal 0 .. 1 m/s
+// expect-world: altitude 0 .. 25 m, rate -1.5 .. -0.5 m/s, horizontal 0 .. 1 m/s
 // expect-world: velocity TESTW3 TESTW4 TESTW5 cm/s within 0.1 m/s, at TESTW6 cs from 760 s
 // expect-dsky: PROG 66
 // max-time: 790s
@@ -18,11 +18,9 @@
 // over from P64 (ROD holds the rate it found, 1 m/s down), and navigation has the LM over the
 // site, 30 m up within 5 m and descending at 1 m/s. The `expect-world:` lines check the world
 // truly is descending at about 1 m/s with next to no horizontal speed, and that navigation's
-// velocity is the world's within 0.1 m/s. Its altitude isn't navigation's, and the world's LM
-// can be anywhere from 0 to 30 m up: the harness counts the PIPAs once a 1/60 s frame, so
-// navigation's velocity lags by up to a frame, and its position by that lag times the engine's
-// Δv (17 m and 28 m high in two builds), by how each build lays out the code and so where in a
-// frame its reads fall (there's no landing radar here to correct it).
+// velocity is the world's within 0.1 m/s. Its altitude isn't navigation's: the world's LM ends
+// 4 to 20 m up, by layout, as a read can fall up to a cs after its time tag (there's no landing
+// radar here to correct it).
 
 const NEAR: dp<B10, m> = 5.0m;
 
