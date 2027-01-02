@@ -885,6 +885,44 @@ impl Check<'_> {
             .is_some_and(|p| self.lir.programs[p].jobs.iter().any(|r| usize::from(r.number()) - 1 == j))
     }
 
+    /// Whether job `j`'s starts are at least the DSKY job's `select` gap, less a walk, apart: it
+    /// never ends (no state is `done`), nothing stops it but a test's teardown, only selects start
+    /// it, and every select that names a program not listing it is a key's answer in the DSKY
+    /// job's gated states (V37). Every select restarts V37's gap as its walk begins (`SELECTP1`'s
+    /// `SELCNT`), so between two starts comes a stop, a V37 at least the gap after the select that
+    /// made the first.
+    fn held(&self, j: usize, first: impl Fn(usize) -> bool) -> bool {
+        let job = self.roots.jobs[j];
+        if j == 0 || self.dsky[j].is_some() || self.job_burst(j, |m| m.ends) != (0, 0, 0) {
+            return false;
+        }
+        let nj = self.lir.jobs.len();
+        (0..nj + self.lir.tasks.len()).all(|r| {
+            let (bodies, gated) = if r < nj {
+                (
+                    &self.roots.reached(Context::Job(r)).bodies,
+                    self.dsky[r].map(|_| &self.gated[r]),
+                )
+            } else {
+                (&self.roots.task_reached(r - nj).bodies, None)
+            };
+            // A first select ([`rta`]'s `first_select`) comes before `j` can start.
+            if r < nj && first(r) {
+                return true;
+            }
+            let names = self.roots.names(if r < nj { Writer::Job(r) } else { Writer::Task(r - nj) });
+            bodies.iter().all(|b| {
+                self.makes.get(b).is_none_or(|m| {
+                    let stops = !m.test_end && (m.any_stop || m.stops.contains(&job));
+                    let starts = m.any_start || m.starts.contains(&job);
+                    let elsewhere = (m.any_select && names.iter().any(|&p| !self.lists(p, j)))
+                        || m.selected.iter().any(|&p| !self.lists(p, j));
+                    !stops && !starts && (!elsewhere || gated.is_some_and(|g| g.contains(b)))
+                })
+            })
+        })
+    }
+
     /// Whether job `j`, once started, runs until a failure or a restart: none of its states is
     /// `done`, nothing stops it but a test's teardown (a state that ends the test), and every
     /// select names a program that lists it. A select then starts it only the first time, which

@@ -1,9 +1,10 @@
-error[E1008]: task DAP's response is over its every of 2 cs by at least 1685 mct
+error[E1008]: task DAP's response is over its every of 2 cs by 1780 mct
  --> tests/programs/err_t5_select_miss.moon:9:1
   |
 9 | task DAP (every: 2cs, timer: Timer::T5) {
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ past its limit
   |
+  = note: cut that much from what comes once in its window and it fits, with what's over its limit counted at it
   = help: make the code it waits on shorter, or run it less often
 
 error: could not compile: 1 error

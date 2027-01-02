@@ -502,11 +502,11 @@ fn a_wake_is_charged_only_the_selects_of_one_activation_of_its_own() {
 }
 
 #[test]
-fn a_response_past_its_limit_is_reported_as_over_not_as_no_bound() {
+fn a_response_past_its_limit_reports_its_cut_with_the_rest_fitted() {
     // STEER is over its 2 cs deadline (the DSKY's job can run first for longer). It starts WORK,
     // so once STEER's response is past its limit WORK's starts, and the busy period with them,
-    // have no bound, and the next round has none for anything: the errors are still STEER's
-    // misses, by how much.
+    // have no bound. STEER's misses still say the cut they need, not 'at least' some round's:
+    // that's taken with STEER counted at its limit, as it will be once cut to fit.
     let c = compiled(
         "state main () { $core::start(STEER); done; }\n\
          job STEER(priority: 15, deadline: 2cs) {\n\
@@ -518,9 +518,12 @@ fn a_response_past_its_limit_is_reported_as_over_not_as_no_bound() {
     let f = findings(&c);
     assert_eq!(f.len(), 2, "{f:?}");
     for (f, release) in f.iter().zip(["start", "wake"]) {
-        let over = format!("E1007: job STEER's response to a {release} is over its deadline of 2 cs by at least ");
-        assert!(f.starts_with(&over), "{f}");
+        let over = format!("E1007: job STEER's response to a {release} is over its deadline of 2 cs by ");
+        assert!(f.starts_with(&over) && !f.contains("at least"), "{f}");
     }
+    let load = c.load().unwrap();
+    let work = load.responses.of.iter().find(|r| c.interner.get(r.name) == "WORK").unwrap();
+    assert_eq!(work.bound, super::rta::Bound::Unbounded);
 }
 
 #[test]
@@ -618,4 +621,103 @@ fn an_interrupt_later_than_its_allowance_says_by_how_much() {
         "{f:?}"
     );
     assert!(latency(&late, "T3RUPT") <= 12 * 2560);
+}
+
+#[test]
+fn an_over_response_reports_the_least_cut_not_the_first_step_past() {
+    // Work of 3000 once and 900 a release every 1000, against a limit of 10000: the iterates go
+    // 3000, 5700, 8400 and then 11100, past the limit by 1100, but cutting 1100 leaves none that
+    // fits. The least cut is 2000 (at 10000, 3000 + 10 * 900 = 12000), still under the true
+    // response's 20000 past the limit.
+    use super::rta::{Bound, solve_with};
+    let f = |cut: u64| move |w: u64| Some((3000 + 900 * w.div_ceil(1000)).saturating_sub(cut));
+    let limit = 10_000;
+    assert_eq!(solve_with(3000, limit, true, f(0)), Bound::Over(limit + 2000));
+    assert!(matches!(solve_with(3000, limit, true, f(2000)), Bound::Met(w) if w <= limit));
+    assert!(matches!(solve_with(3000, limit, true, f(1999)), Bound::Over(_)));
+    assert!(matches!(solve_with(3000, limit, true, f(1100)), Bound::Over(_)));
+    assert_eq!(solve_with(3000, 100_000, true, f(0)), Bound::Met(30_000));
+}
+
+/// The bound on `name`'s response to `release`: panics unless it's met.
+fn met(c: &Compilation, name: &str, release: super::rta::Release) -> u64 {
+    let load = c.load().unwrap();
+    let r = load
+        .responses
+        .of
+        .iter()
+        .find(|r| c.interner.get(r.name) == name && r.release == release)
+        .unwrap();
+    let super::rta::Bound::Met(v) = r.bound else { panic!("{r:?}") };
+    v
+}
+
+/// tests/programs/select_held_starts.moon's jobs with a second selector, GO2, HELD's start made
+/// long, and L below them waking every 10 s; `ends` goes in HELD's `watch`, before its wait.
+fn held(ends: &str) -> String {
+    format!(
+        "sub noun(number: $dsky::NounNumber) -> bool {{ return $dsky::standard(number: number); }}\n\
+         sub load(number: $dsky::NounNumber) -> bool {{ return false; }}\n\
+         sub verb(number: $dsky::VerbNumber) -> bool {{ return false; }}\n\
+         state change_program (number: $dsky::ProgramNumber) {{\n\
+             if number == 1 {{ goto $program::select(next: P1); }}\n\
+             $dsky::oper_err();\n\
+             done;\n\
+         }}\n\
+         type Count = int in 0 .. 1000;\n\
+         var n: Count = 0;\n\
+         job GO(priority: 20) {{\n\
+             state start () {{ goto wait(for: 1s) then goto select; }}\n\
+             state select () {{ goto $program::select(next: P2); }}\n\
+         }}\n\
+         job GO2(priority: 19) {{\n\
+             state start () {{ goto wait(for: 2s) then goto select; }}\n\
+             state select () {{ goto $program::select(next: P2); }}\n\
+         }}\n\
+         job HELD(priority: 25) {{\n\
+             state start () {{\n\
+                 for i in 0 .. 200 {{ n = saturate((n + 1) as Count); }}\n\
+                 goto watch();\n\
+             }}\n\
+         }}\n\
+         state watch () {{ {ends} goto wait(for: 50cs) then goto watch(); }}\n\
+         job L(priority: 5) {{ state start () {{ goto wait(for: 10s) then goto start; }} }}\n\
+         program P1(number: 1) {{ GO, GO2, L }}\n\
+         program P2(number: 2) {{ HELD, L }}\n\
+         state main () {{ goto $program::select(next: P1); }}\n"
+    )
+}
+
+#[test]
+fn a_job_only_v37_stops_starts_once_in_a_window_under_its_gap() {
+    // HELD starts only by P1's selects of P2, and only V37 (at least 30 s after the select that
+    // started it) stops it, so its starts are 30 s apart less a walk (select_held_starts.moon
+    // measures it on yaAGC): once in L's wake window, where GO's and GO2's selects counted two.
+    // With a way to end, HELD isn't held and counts two again: L pays its long start twice.
+    let wake = super::rta::Release::Wake;
+    let (once, twice) = (compiled(&held("")), compiled(&held("if n == 999 { done; }")));
+    let (once, twice) = (met(&once, "L", wake), met(&twice, "L", wake));
+    let start = 200 * 3 * 10; // HELD's loop, under its cost
+    assert!(once + start < twice, "held {once}, not held {twice}");
+}
+
+#[test]
+fn a_wake_is_not_charged_main_s_run_or_its_select_before_any_release() {
+    // MAIN's one select comes before anything in a program runs (the V37 waits 30 s from the fresh
+    // start), so no wake of W's waits on MAIN or its walk, though G selects too.
+    let c = compiled(
+        "job G(priority: 20) { state start () { goto wait(for: 1s) then goto select; } \
+             state select () { goto $program::select(next: P2); } }\n\
+         job W(priority: 10) { state start () { goto wait(for: 20cs) then goto start; } }\n\
+         program P1(number: 1) { G, W }\n\
+         program P2(number: 2) { W }\n\
+         state main () { goto $program::select(next: P1); }\n",
+    );
+    let (start, wake) = (
+        met(&c, "W", super::rta::Release::Start),
+        met(&c, "W", super::rta::Release::Wake),
+    );
+    let walk = 3 * c.timing().unwrap().walk.get();
+    // W's start waits on MAIN's walk and G's, its wake only on G's.
+    assert!(wake + walk <= start, "start {start}, wake {wake}, walk {walk}");
 }

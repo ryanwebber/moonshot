@@ -1,17 +1,19 @@
-error[E1007]: job STEER's response to a start is over its deadline of 1 cs by at least 2643 mct
+error[E1007]: job STEER's response to a start is over its deadline of 1 cs by 3496 mct
  --> tests/programs/err_deadline.moon:8:1
   |
 8 | job STEER(priority: 15, deadline: 1cs) {
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ past its limit
   |
+  = note: cut that much from what comes once in its window and it fits, with what's over its limit counted at it
   = help: make the code it waits on shorter, or run it less often
 
-error[E1007]: job STEER's response to a wake is over its deadline of 1 cs by at least 2939 mct
+error[E1007]: job STEER's response to a wake is over its deadline of 1 cs by 3792 mct
  --> tests/programs/err_deadline.moon:8:1
   |
 8 | job STEER(priority: 15, deadline: 1cs) {
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ past its limit
   |
+  = note: cut that much from what comes once in its window and it fits, with what's over its limit counted at it
   = help: make the code it waits on shorter, or run it less often
 
 error: could not compile: 2 errors

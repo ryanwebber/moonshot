@@ -39,8 +39,12 @@
 //! the DSKY job's items and rounds and, for a start, the walk and MAIN's run.
 
 use super::{Check, Interface, Rupt};
-use crate::analysis::wcet::{SELSTEP_WORD, STEPS, SegmentKind};
+use crate::analysis::{
+    roots::Context,
+    wcet::{SELSTEP_WORD, STEPS, SegmentKind},
+};
 use crate::hir::Timer;
+use crate::mir::BodyId;
 use crate::symbol::Symbol;
 use syntax::{Code, Diagnostic};
 
@@ -117,6 +121,9 @@ pub struct Response {
     pub limit: Option<Limit>,
     /// The most it was seen past its limit in a round, where a later round lost its bound.
     pub over: Option<u64>,
+    /// Past its limit: the least to cut for it to fit, with what's past its limit counted at
+    /// it, where those rounds settle.
+    pub cut: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -160,13 +167,32 @@ struct Item {
     limit: Option<Limit>,
 }
 
+/// What [`Check::rounds`] ends with.
+struct Rounds {
+    state: State,
+    /// The first round's state, all zeros.
+    first: State,
+    bounds: Vec<Bound>,
+    settled: bool,
+    /// Each program set's busy period in the last round.
+    last_sets: Vec<Option<u64>>,
+    /// Each item's most past its limit in any round.
+    over: Vec<Option<u64>>,
+}
+
 /// What a round reads: the last round's values.
 #[derive(Clone)]
 pub(super) struct State {
     /// Each root's busy period: the longest of the sets it's in.
     busy: Vec<Option<u64>>,
-    /// Each root's longest response, any release: `None` where it has no bound or is over.
+    /// Each root's longest response, any release: `None` where it has no bound or is over,
+    /// unless the rounds are [`Check::rounds`]'s `fitted`.
     resp: Vec<Option<u64>>,
+    /// A select's walk, its steps and the interrupt-level work in them: `None` where that has no
+    /// bound.
+    walk: Option<u64>,
+    /// Each job's [`super::Check::held`] at these values.
+    held: Vec<bool>,
     pub(super) steps: Vec<u64>,
 }
 
@@ -267,59 +293,41 @@ impl Check<'_> {
                 });
             }
         }
-        let mut state = State {
-            busy: vec![Some(0); nj + nt],
-            resp: vec![Some(0); nj + nt],
-            steps: vec![1; nt],
-        };
-        let first = state.clone();
-        let mut bounds = vec![Bound::Met(0); items.len()];
-        let rounds = 4 * (nj + nt + 4);
-        let mut settled = false;
-        let mut last_sets = vec![Some(0); sets.len()];
-        // Each item's Over in any round, for [`Response::over`].
-        let mut over = vec![None; items.len()];
-        for _ in 0..rounds {
-            let (per_set, busy) = self.busy(interface, &state, blocking, sets);
-            last_sets = per_set;
-            let new: Vec<Bound> = items
+        let Rounds {
+            mut state,
+            first,
+            mut bounds,
+            settled,
+            mut last_sets,
+            over,
+        } = self.rounds(interface, sets, blocking, &items, false);
+        // What each one past its limit must cut: the rounds again, with each such one counted at
+        // its limit, as it will be once cut to fit, so what waits on it keeps a bound. Those
+        // rounds give only these cuts: every other finding is the program's as it is. The cut
+        // takes a grid of windows, so it's solved once, where they settle.
+        let past = |(b, o): (&Bound, &Option<u64>)| matches!(b, Bound::Over(_)) || (*b == Bound::Unbounded && o.is_some());
+        let cuts: Vec<Option<u64>> = if bounds.iter().zip(&over).any(past) {
+            let mut fitted = self.rounds(interface, sets, blocking, &items, true);
+            fitted.state.held = self.held_at(&fitted.state);
+            let (_, busy) = self.busy(interface, &fitted.state, blocking, sets);
+            items
                 .iter()
-                .zip(&bounds)
-                .map(|(item, &last)| self.respond(interface, &state, item, (blocking, busy[item.root]), sets, last))
-                .collect();
-            for (o, b) in over.iter_mut().zip(&new) {
-                if let Bound::Over(v) = *b {
-                    *o = Some(o.map_or(v, |u: u64| u.max(v)));
-                }
-            }
-            let mut next = State {
-                busy,
-                resp: vec![Some(0); nj + nt],
-                steps: state.steps.clone(),
-            };
-            for (item, bound) in items.iter().zip(&new) {
-                let r = &mut next.resp[item.root];
-                *r = r.zip(bound.value()).map(|(a, b)| a.max(b));
-                if item.release == Release::Run {
-                    let t = item.root - nj;
-                    let k = match (bound.value(), self.lir.tasks[t].every) {
-                        (Some(r), Some(e)) => r.div_ceil(u64::from(e) * CS).clamp(1, STEPS),
-                        (Some(_), None) => 1,
-                        (None, _) => STEPS,
-                    };
-                    next.steps[t] = next.steps[t].max(k);
-                }
-            }
-            // Roots with no item (the DSKY job, or one with no bound and no limit) keep a response of 0:
-            // nothing waits on their saves' timing but their own requests, which the load bounds.
-            let same = next.busy == state.busy && next.resp == state.resp && next.steps == state.steps;
-            state = next;
-            bounds = new;
-            if same {
-                settled = true;
-                break;
-            }
-        }
+                .zip(bounds.iter().zip(&over))
+                .zip(&fitted.bounds)
+                .map(|((item, was), &fit)| match fit {
+                    Bound::Over(_) if fitted.settled && past(was) => {
+                        let b = (blocking, busy[item.root]);
+                        match self.respond(interface, &fitted.state, item, b, sets, (fit, true)) {
+                            Bound::Over(v) => Some(v),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                })
+                .collect()
+        } else {
+            vec![None; items.len()]
+        };
         if !settled {
             bounds.fill(Bound::Unbounded);
             state.busy.fill(None);
@@ -332,8 +340,8 @@ impl Check<'_> {
         let alarms = self.alarms(interface, settled.then_some(&state), sets, &last_sets);
         let of: Vec<Response> = items
             .iter()
-            .zip(bounds.iter().zip(&over))
-            .map(|(item, (&bound, &over))| Response {
+            .zip(bounds.iter().zip(&over).zip(&cuts))
+            .map(|(item, ((&bound, &over), &cut))| Response {
                 name: if item.root < nj {
                     self.lir.jobs[item.root].name
                 } else {
@@ -344,6 +352,7 @@ impl Check<'_> {
                 bound,
                 limit: item.limit,
                 over: over.filter(|_| bound == Bound::Unbounded),
+                cut,
             })
             .collect();
         Responses {
@@ -354,6 +363,83 @@ impl Check<'_> {
                 .map(|(t, &k)| (t.timer == Timer::T3).then(|| u8::try_from(k).expect("1 to 4")))
                 .collect(),
             alarms,
+        }
+    }
+
+    /// The rounds of [`Self::responses`] from all zeros, until they settle or reach their cap.
+    /// With `fitted`, a response past its limit counts as at it from the next round on.
+    fn rounds(&self, interface: &Interface, sets: &[(Vec<usize>, u16)], blocking: u64, items: &[Item], fitted: bool) -> Rounds {
+        let (nj, nt) = (self.lir.jobs.len(), self.lir.tasks.len());
+        let mut state = State {
+            busy: vec![Some(0); nj + nt],
+            resp: vec![Some(0); nj + nt],
+            steps: vec![1; nt],
+            walk: Some(3 * self.timing.walk.get()),
+            held: vec![false; nj],
+        };
+        state.held = self.held_at(&state);
+        let first = state.clone();
+        let mut bounds = vec![Bound::Met(0); items.len()];
+        let rounds = 4 * (nj + nt + 4);
+        let mut settled = false;
+        let mut last_sets = vec![Some(0); sets.len()];
+        // Each item's Over in any round, for [`Response::over`].
+        let mut over = vec![None; items.len()];
+        for _ in 0..rounds {
+            state.held = self.held_at(&state);
+            let (per_set, busy) = self.busy(interface, &state, blocking, sets);
+            last_sets = per_set;
+            let new: Vec<Bound> = items
+                .iter()
+                .zip(&bounds)
+                .map(|(item, &last)| self.respond(interface, &state, item, (blocking, busy[item.root]), sets, (last, false)))
+                .collect();
+            for (o, b) in over.iter_mut().zip(&new) {
+                if let Bound::Over(v) = *b {
+                    *o = Some(o.map_or(v, |u: u64| u.max(v)));
+                }
+            }
+            let mut next = State {
+                busy,
+                resp: vec![Some(0); nj + nt],
+                steps: state.steps.clone(),
+                walk: self.walk_bound(interface, &state),
+                held: vec![false; nj],
+            };
+            for (item, bound) in items.iter().zip(&new) {
+                let value = match *bound {
+                    Bound::Over(_) if fitted => item.limit.map(|l| u64::from(l.cs()) * CS),
+                    b => b.value(),
+                };
+                let r = &mut next.resp[item.root];
+                *r = r.zip(value).map(|(a, b)| a.max(b));
+                if item.release == Release::Run {
+                    let t = item.root - nj;
+                    let k = match (value, self.lir.tasks[t].every) {
+                        (Some(r), Some(e)) => r.div_ceil(u64::from(e) * CS).clamp(1, STEPS),
+                        (Some(_), None) => 1,
+                        (None, _) => STEPS,
+                    };
+                    next.steps[t] = next.steps[t].max(k);
+                }
+            }
+            // Roots with no item (the DSKY job, or one with no bound and no limit) keep a response of 0:
+            // nothing waits on their saves' timing but their own requests, which the load bounds.
+            let same = next.busy == state.busy && next.resp == state.resp && next.steps == state.steps && next.walk == state.walk;
+            state = next;
+            bounds = new;
+            if same {
+                settled = true;
+                break;
+            }
+        }
+        Rounds {
+            state,
+            first,
+            bounds,
+            settled,
+            last_sets,
+            over,
         }
     }
 
@@ -436,6 +522,24 @@ impl Check<'_> {
         Some(sum)
     }
 
+    /// Each job's [`super::Check::held`] at `state`.
+    fn held_at(&self, state: &State) -> Vec<bool> {
+        (0..self.lir.jobs.len())
+            .map(|j| self.held(j, |x| self.first_select(x, state)))
+            .collect()
+    }
+
+    /// A select's walk at `state`: its steps and the interrupt-level work of every root in
+    /// them. No job runs until it ends, so nothing else holds it.
+    fn walk_bound(&self, interface: &Interface, state: &State) -> Option<u64> {
+        let all: Vec<usize> = (0..self.lir.jobs.len() + self.lir.tasks.len()).collect();
+        let steps = 3 * self.timing.walk.get();
+        solve(steps, LIMIT, |w| {
+            Some(steps + self.interrupt_work(interface, state, &all, None, w)?)
+        })
+        .value()
+    }
+
     /// E1007 and E1008 for each response over its limit or with no bound.
     pub(super) fn misses(&mut self, responses: &Responses) {
         let over = responses
@@ -455,12 +559,18 @@ impl Check<'_> {
         if r.bound == Bound::Unbounded && self.findings.iter().any(caused) {
             return;
         }
-        // One seen past its limit before a later round lost its bound is reported as past it: every
-        // round climbs from under the fixpoint, so that's a true 'at least'. The rest then have
-        // no bound because of it.
-        let bound = match (r.bound, r.over) {
-            (Bound::Unbounded, Some(v)) => Bound::Over(v),
-            (b, _) => b,
+        // One past its limit is reported with its cut, taken with the rest fitted ([`Response::cut`]).
+        // Where those rounds didn't settle, one seen past its limit before a later round lost its
+        // bound is reported as past it: every round climbs from under the fixpoint, so that
+        // round's cut is a true 'at least'. The rest then have no bound because of it.
+        let least = if r.bound == Bound::Unbounded && r.cut.is_none() {
+            "at least "
+        } else {
+            ""
+        };
+        let bound = match (r.bound, r.cut, r.over) {
+            (Bound::Over(_) | Bound::Unbounded, Some(v), _) | (Bound::Unbounded, None, Some(v)) => Bound::Over(v),
+            (b, _, _) => b,
         };
         if bound == Bound::Unbounded && over {
             return;
@@ -498,7 +608,7 @@ impl Check<'_> {
             ),
             Bound::Over(v) => (
                 format!(
-                    "{what} is over its {} of {} cs by at least {} mct",
+                    "{what} is over its {} of {} cs by {least}{} mct",
                     limit.name(),
                     limit.cs(),
                     over(v)
@@ -517,6 +627,11 @@ impl Check<'_> {
         let mut d = Diagnostic::error(code, message, span, label);
         if bound == Bound::Unbounded {
             d = d.with_note("something it waits on has no bound: a response past its limit, or work that never settles");
+        }
+        if matches!(bound, Bound::Over(_)) {
+            d = d.with_note(
+                "cut that much from what comes once in its window and it fits, with what's over its limit counted at it",
+            );
         }
         self.findings
             .push(d.with_help("make the code it waits on shorter, or run it less often"));
@@ -681,6 +796,7 @@ impl Check<'_> {
     }
 
     /// One response, solved to its fixpoint from the last round's values.
+    /// With `cut`, one past its limit is `Over` by its least cut ([`solve_with`]).
     fn respond(
         &self,
         interface: &Interface,
@@ -688,7 +804,7 @@ impl Check<'_> {
         item: &Item,
         (blocking, busy): (u64, Option<u64>),
         sets: &[(Vec<usize>, u16)],
-        last: Bound,
+        (last, cut): (Bound, bool),
     ) -> Bound {
         if busy.is_none() {
             return Bound::Unbounded;
@@ -717,10 +833,10 @@ impl Check<'_> {
         if item.root >= nj {
             let t = item.root - nj;
             if self.lir.tasks[t].timer == Timer::T5 {
-                return self.t5_response(interface, state, t, (blocking, &with, background), (start, limit));
+                return self.t5_response(interface, state, t, (blocking, &with, background), (start, limit, cut));
             }
             let own = self.task_run(t, state.steps[t]) + 3 * self.task_entry(interface, t);
-            return solve(start, limit, |w| {
+            return solve_with(start, limit, cut, |w| {
                 let others = self.interrupt_work(interface, state, &with, Some(item.root), w)?;
                 Some(blocking + own + others + (background * w).div_ceil(100))
             });
@@ -737,7 +853,15 @@ impl Check<'_> {
         let switch = 3 * (self.timing.switch.get() - self.timing.walk.get());
         let walk = 3 * self.timing.walk.get();
         let priority = |k: usize| self.lir.jobs[k].priority;
-        let jobs: Vec<usize> = with.iter().copied().filter(|&k| k < nj && k != j).collect();
+        // A wake comes after MAIN's run and its select's walk, where that select comes first.
+        let before: Vec<usize> = (0..nj)
+            .filter(|&x| item.release == Release::Wake && self.listed.contains(&j) && self.first_select(x, state))
+            .collect();
+        let jobs: Vec<usize> = with
+            .iter()
+            .copied()
+            .filter(|&k| k < nj && k != j && !before.contains(&k))
+            .collect();
         // One lower job, or one of the same priority, may be running: it goes on to its next
         // switch point.
         let mut lower = 0;
@@ -768,7 +892,7 @@ impl Check<'_> {
         // a wake's window.
         let selectors: Vec<(usize, super::Burst)> = selectors
             .into_iter()
-            .filter(|&(x, _)| item.release != Release::Wake || !self.selects_before_start(x, j))
+            .filter(|&(x, _)| item.release != Release::Wake || !(self.selects_before_start(x, j) || before.contains(&x)))
             .collect();
         // A wake's own job's selects: those of one activation, where its releases are at least
         // `release_gap` apart and each of its responses is within that, so an earlier activation's
@@ -779,7 +903,7 @@ impl Check<'_> {
             (Release::Wake, Some(p), Some(n), Some(r)) if r <= p => (true, n),
             _ => (false, 0),
         };
-        solve(start, limit, |w| {
+        solve_with(start, limit, cut, |w| {
             let mut sum = lower + c;
             for &h in &higher {
                 sum += self.job_interference(h, w, state, switch)?;
@@ -811,7 +935,7 @@ impl Check<'_> {
         state: &State,
         t: usize,
         (blocking, with, background): (u64, &[usize], u64),
-        (start, limit): (u64, u64),
+        (start, limit, cut): (u64, u64, bool),
     ) -> Bound {
         let all: Vec<usize> = (0..self.lir.jobs.len() + self.lir.tasks.len()).collect();
         let roots = if with.is_empty() { &all[..] } else { with };
@@ -831,7 +955,7 @@ impl Check<'_> {
             .max()
             .unwrap_or(0);
         let wait = blocking.max(t4).max(batch).max(other) + stub + own;
-        solve(start, limit, |w| {
+        solve_with(start, limit, cut, |w| {
             Some(wait + self.downrupt_in(interface, w) + counters_in(interface, w) + (background * w).div_ceil(100))
         })
     }
@@ -884,6 +1008,40 @@ impl Check<'_> {
             Some(&(_, _, _, n_x)) => sum - n_x - n_d + n_x.max(n_d),
             None => sum,
         })
+    }
+
+    /// Whether job `x`'s one select comes before any release of a listed job: `x` runs once (as
+    /// [`Self::runs_once`]) and makes nothing else, each root but `x` and the DSKY job is in a
+    /// program, and the DSKY job starts and arms nothing. Until a select only those run, and
+    /// V37 waits its gap from the fresh start (`FRESHGO`), longer than `x`'s response. The select
+    /// ends `x`, so its run is over then too.
+    fn first_select(&self, x: usize, state: &State) -> bool {
+        let nj = self.lir.jobs.len();
+        // Its response is its start's, an item: one with no bound on its activations has none.
+        if !self.runs_once(x) || self.timing.activations[x].start.is_none() || self.timing.activations[x].wake.is_none() {
+            return false;
+        }
+        let quiet = |m: &super::Makes| m.starts.is_empty() && !m.any_start && m.arms.is_empty() && !m.any_arm;
+        let only_select = |m: &super::Makes| quiet(m) && m.stops.is_empty() && !m.any_stop;
+        let made =
+            |bodies: &[BodyId], ok: &dyn Fn(&super::Makes) -> bool| bodies.iter().all(|b| self.makes.get(b).is_none_or(ok));
+        if !made(&self.roots.reached(Context::Job(x)).bodies, &only_select) {
+            return false;
+        }
+        let listed_tasks: Vec<usize> = self
+            .lir
+            .programs
+            .iter()
+            .flat_map(|p| &p.tasks)
+            .map(|r| usize::from(r.number()) - 1)
+            .collect();
+        let others = (0..nj).all(|r| {
+            r == x
+                || self.listed.contains(&r)
+                || (self.dsky[r].is_some() && made(&self.roots.reached(Context::Job(r)).bodies, &quiet))
+        }) && (0..self.lir.tasks.len()).all(|t| listed_tasks.contains(&t));
+        let gap = self.dsky.iter().flatten().next().map(|d| u64::from(d.items.select) * CS);
+        others && gap.is_none_or(|g| state.resp[x].is_some_and(|r| r < g))
     }
 
     /// Whether job `x` runs once and selects once, off its cycle: nothing requests it, as MAIN.
@@ -998,6 +1156,13 @@ impl Check<'_> {
         let depth = path.len();
         let requested = self.requested_in(j, w, state, path);
         path.truncate(depth);
+        // Starts at least the select gap less a walk apart ([`super::Check::held`]).
+        let held = state.held[j]
+            .then(|| (u64::from(self.dsky.iter().flatten().next()?.items.select) * CS).checked_sub(state.walk?))
+            .flatten()
+            .filter(|&apart| apart > 0)
+            .map(|apart| 1 + w / apart);
+        let requested = requested.map(|n| held.map_or(n, |h| n.min(h)));
         requested.or_else(|| declared.map(|p| w.div_ceil(u64::from(p) * CS).max(1)))
     }
 
@@ -1089,21 +1254,64 @@ pub(super) fn counters_in(interface: &Interface, w: u64) -> u64 {
     (w.div_ceil(c.every * CS) * c.clocks + w.div_ceil(c.overflow * CS)) * 3 * c.cost.get()
 }
 
-/// The least fixpoint of `f` from `start`, by iterating: `Over` once it passes `limit`,
-/// `Unbounded` if `f` has none.
-pub(super) fn solve(start: u64, limit: u64, mut f: impl FnMut(u64) -> Option<u64>) -> Bound {
+/// The least fixpoint of `f` from `start`, by iterating: `Unbounded` if `f` has none, and
+/// `Over` the first iterate past `limit`.
+pub(super) fn solve(start: u64, limit: u64, f: impl FnMut(u64) -> Option<u64>) -> Bound {
+    solve_with(start, limit, false, f)
+}
+
+/// [`solve`], and with `cut`, `Over(limit + cut)` where it passes `limit`, with `cut` the least
+/// `f(w) - w` of the windows `w` up to `limit` it tries (the iterates, and a grid up to `limit`):
+/// work that comes once in the window, cut by that much, gives `f` a fixpoint at that `w`. Under
+/// the fixpoint `R` every `f(w)` is over `w`, and `cut <= f(limit) - limit <= R - limit`, so
+/// that's still under `R`.
+pub(super) fn solve_with(start: u64, limit: u64, cut: bool, mut f: impl FnMut(u64) -> Option<u64>) -> Bound {
     let mut w = start;
+    let mut tried = Vec::new();
     for _ in 0..100_000 {
         let Some(next) = f(w) else {
             return Bound::Unbounded;
         };
         if next > limit {
-            return Bound::Over(next);
+            return Bound::Over(if cut {
+                limit + least_cut(limit, next - w, &tried, &mut f)
+            } else {
+                next
+            });
         }
+        tried.push((w, next));
         if next <= w {
             return Bound::Met(w);
         }
         w = next;
     }
     Bound::Unbounded
+}
+
+/// At most this many windows a solve past its limit tries for its least cut, besides its iterates.
+const GRID: u64 = 4096;
+
+/// The least `f(w) - w` of the windows `solve` went through (`tried`, each `(w, f(w))`), the
+/// windows up to `limit` [`GRID`] steps apart, and those each whole cs (at most [`GRID`] of them):
+/// `first` where none is less.
+fn least_cut(limit: u64, first: u64, tried: &[(u64, u64)], f: &mut impl FnMut(u64) -> Option<u64>) -> u64 {
+    let mut cut = first;
+    for &(w, next) in tried {
+        cut = cut.min(next.saturating_sub(w));
+    }
+    // Releases every `n` cs count one more just past each whole cs, so `f(w) - w` is least just
+    // under one: the second grid tries each whole cs.
+    for step in [limit.div_ceil(GRID).max(1), CS.max(limit.div_ceil(GRID * CS) * CS)] {
+        let mut w = step.min(limit);
+        loop {
+            if let Some(next) = f(w) {
+                cut = cut.min(next.saturating_sub(w).max(1));
+            }
+            if w == limit {
+                break;
+            }
+            w = (w + step).min(limit);
+        }
+    }
+    cut
 }
