@@ -1,7 +1,10 @@
 //! What the integration tests share: adapting a compilation for the harness, and finding the AGC
 //! tools.
 
-use std::{cell::RefCell, path::Path, sync::OnceLock};
+use std::{
+    path::Path,
+    sync::{Mutex, OnceLock},
+};
 
 use harness::{CompileOutcome, Diagnostic, Observation, Oracle, Rope, Script, Severity, TestPlan, Toolchain, WorkDir, YaAgc};
 use moonshot::Compilation;
@@ -156,28 +159,122 @@ pub fn check_split_program(
     let program = relative.trim_end_matches(".moon").replace('/', "-");
     // A mutated build's bounds are wrong on purpose: its runs leave no coverage.
     let mutated = options.mutation.is_some() || options.wcet_mutation.is_some();
-    // Each build is assembled once: its runs after the first (its restarts) reuse the rope, and the
-    // yaAGCs idle on it.
-    let ropes: RefCell<Vec<(String, WorkDir, Rope)>> = RefCell::default();
-    let run_checked = |run: &str, c: &Compilation, script: &Script, check: &dyn Fn(&Observation) -> Result<(), String>| {
+    // Every build is compiled first and each of its runs then goes on a thread of its own, all at
+    // once: most of a run is yaAGC and the harness waiting on each other (a world answers every
+    // frame), so a program's runs take as long as its longest, not their sum. The first failure,
+    // in the order the runs are listed, is the one reported.
+    //
+    // The runs are poisoned (memory.md 5): a word the overlay gave two owners that one still
+    // needed reads as poison. Poisoning adds code, so placement can make a different call far,
+    // which gives its return address two words and lays the overlay out another way: then the
+    // program runs unpoisoned too, so that the layout that ships is run. Under
+    // `MOONSHOT_SWEEP=full` it always does.
+    let poisoned = compile(moonshot::Options { poison: true, ..options });
+    poisoned_as_flown(&compilation, &poisoned).map_err(|e| format!("{relative}: {e}"))?;
+    let unpoisoned = poisoned.frames() != compilation.frames() || std::env::var("MOONSHOT_SWEEP").as_deref() == Ok("full");
+    if poisoned.assembly().is_none() {
+        return Err(format!("didn't compile with --poison:\n{}", poisoned.render_diagnostics()));
+    }
+    // Restart tests (semantics 16.6): a run for each `restart-at:`, with its GOJAM.
+    let CompileOutcome::Compiled { points, .. } = outcome(&poisoned) else {
+        unreachable!("it compiled")
+    };
+    let restarts = plan.restart_scripts(&points).map_err(|e| format!("{relative}: {e}"))?;
+
+    // Verification mode (architecture 10): the checks range analysis removed are compiled as
+    // traps, and the program must still do what its header says. A trap raises its own alarm,
+    // which no header expects.
+    // It's spread over the banks too (crate::banks), a part a bank in turn, so that the gotos and
+    // calls between its parts are far, and each job that can goes in a switched erasable bank:
+    // every program tests banking.
+    let options = moonshot::Options {
+        verify_analyses: true,
+        spread_banks: true,
+        spread_ebanks: true,
+        poison: true,
+        ..options
+    };
+    // Its restart tests run spread too: a GOJAM between banks, and the resume tables and save
+    // routines away from the code they go to.
+    let verified = compile(options);
+    let verified_restarts = match outcome(&verified) {
+        CompileOutcome::Compiled { points, .. } => plan.restart_scripts(&points).map_err(|e| format!("{relative}: {e}")),
+        _ => Err(format!(
+            "didn't compile with --verify-analyses --poison:\n{}",
+            verified.render_diagnostics()
+        )),
+    };
+    let wrong = |e: String| {
+        format!(
+            "with --verify-analyses (alarm {:05o} means range analysis was wrong): {e}",
+            compiler::alarm::ANALYSIS_WRONG
+        )
+    };
+
+    // Each run: its name's suffix, its build, its script and what it must show.
+    let plan = &plan;
+    type Check<'a> = Box<dyn Fn(&Observation) -> Result<(), String> + Sync + 'a>;
+    let mut runs: Vec<(String, &Compilation, Script, Check)> = Vec::new();
+    if unpoisoned {
+        runs.push((
+            "-unpoisoned".into(),
+            &compilation,
+            script.clone(),
+            Box::new(|o| plan.check_run(o)),
+        ));
+    }
+    runs.push((String::new(), &poisoned, script.clone(), Box::new(|o| plan.check_run(o))));
+    for (i, (restart, script)) in restarts.iter().enumerate() {
+        runs.push((
+            format!("-restart{i}"),
+            &poisoned,
+            script.clone(),
+            Box::new(move |o| plan.check_restart(restart, o)),
+        ));
+    }
+    // The verified runs come after the poisoned ones, whose failure says more; a verified build
+    // that didn't compile fails once those have passed.
+    let first_verified = runs.len();
+    if let Ok(verified_restarts) = &verified_restarts {
+        runs.push(("-verified".into(), &verified, script.clone(), Box::new(|o| plan.check_run(o))));
+        for (i, (restart, script)) in verified_restarts.iter().enumerate() {
+            runs.push((
+                format!("-verified-restart{i}"),
+                &verified,
+                script.clone(),
+                Box::new(move |o| plan.check_restart(restart, o)),
+            ));
+        }
+    }
+
+    // Each build is assembled once, by the first of its runs to need it: the others reuse the
+    // rope, and the yaAGCs idle on it.
+    type Built = OnceLock<Result<(Mutex<WorkDir>, Rope), String>>;
+    let ropes: Vec<(&str, Built)> = [&compilation, &poisoned, &verified]
+        .iter()
+        .filter_map(|c| c.assembly())
+        .map(|assembly| (assembly, OnceLock::new()))
+        .collect();
+    let run_checked = |run: &str, c: &Compilation, script: &Script, check: &Check| -> Result<Observation, String> {
         let name = &format!("{name}{run}");
         let assembly = c.assembly().expect("a program that runs compiled");
         let usage = c.fixed_usage();
-        let mut ropes = ropes.borrow_mut();
-        let at = match ropes.iter().position(|(built, ..)| built == assembly) {
-            Some(at) => at,
-            None => {
+        let (_, built) = ropes
+            .iter()
+            .find(|(built, _)| *built == assembly)
+            .expect("every build's assembly has a slot");
+        let (dir, rope) = built
+            .get_or_init(|| {
                 let mut dir = WorkDir::new(name).map_err(|e| format!("{e:#}"))?;
                 let rope = oracle
                     .toolchain
                     .assemble(assembly, &dir, name)
                     .map_err(|e| format!("{e:#}\n  (files kept in {})", dir.keep().display()))?;
-                ropes.push((assembly.to_owned(), dir, rope));
-                ropes.len() - 1
-            }
-        };
-        let (_, dir, rope) = &mut ropes[at];
-        Ok(&*rope)
+                Ok((Mutex::new(dir), rope))
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        Ok(rope)
             .and_then(|rope| {
                 let script = script.clone().loaded(c.pad_load(&plan.pad)?);
                 let script = moonshot::timing::marked(c, rope, script)?;
@@ -215,71 +312,33 @@ pub fn check_split_program(
                 }
                 Ok(observation)
             })
-            .map_err(|e| format!("{e}\n  (files kept in {})", dir.keep().display()))
+            .map_err(|e| {
+                let mut dir = dir.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                format!("{e}\n  (files kept in {})", dir.keep().display())
+            })
     };
-    // The runs are poisoned (memory.md 5): a word the overlay gave two owners that one still
-    // needed reads as poison. Poisoning adds code, so placement can make a different call far,
-    // which gives its return address two words and lays the overlay out another way: then the
-    // program runs unpoisoned too, so that the layout that ships is run. Under
-    // `MOONSHOT_SWEEP=full` it always does.
-    let poisoned = compile(moonshot::Options { poison: true, ..options });
-    poisoned_as_flown(&compilation, &poisoned).map_err(|e| format!("{relative}: {e}"))?;
-    if poisoned.frames() != compilation.frames() || std::env::var("MOONSHOT_SWEEP").as_deref() == Ok("full") {
-        run_checked("-unpoisoned", &compilation, &script, &|o| plan.check_run(o))?;
+    let results: Vec<Result<Observation, String>> = std::thread::scope(|scope| {
+        let threads: Vec<_> = runs
+            .iter()
+            .map(|(run, c, script, check)| scope.spawn(|| run_checked(run, c, script, check)))
+            .collect();
+        threads
+            .into_iter()
+            .map(|thread| thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .collect()
+    });
+    let mut observation = None;
+    for (i, ((run, ..), result)) in runs.iter().zip(results).enumerate() {
+        let result = if i >= first_verified { result.map_err(wrong) } else { result };
+        let run_observation = result?;
+        if run.is_empty() {
+            observation = Some(run_observation);
+        }
+        if i + 1 == first_verified {
+            verified_restarts.as_ref().map_err(Clone::clone)?;
+        }
     }
-    if poisoned.assembly().is_none() {
-        return Err(format!("didn't compile with --poison:\n{}", poisoned.render_diagnostics()));
-    }
-    let observation = run_checked("", &poisoned, &script, &|o| plan.check_run(o))?;
-
-    // Restart tests (semantics 16.6): a run for each `restart-at:`, with its GOJAM.
-    let CompileOutcome::Compiled { points, .. } = outcome(&poisoned) else {
-        unreachable!("it compiled")
-    };
-    let restarts = plan.restart_scripts(&points).map_err(|e| format!("{relative}: {e}"))?;
-    for (i, (restart, script)) in restarts.iter().enumerate() {
-        run_checked(&format!("-restart{i}"), &poisoned, script, &|o| {
-            plan.check_restart(restart, o)
-        })?;
-    }
-
-    // Verification mode (architecture 10): the checks range analysis removed are compiled as
-    // traps, and the program must still do what its header says. A trap raises its own alarm,
-    // which no header expects.
-    // It's spread over the banks too (crate::banks), a part a bank in turn, so that the gotos and
-    // calls between its parts are far, and each job that can goes in a switched erasable bank:
-    // every program tests banking.
-    let options = moonshot::Options {
-        verify_analyses: true,
-        spread_banks: true,
-        spread_ebanks: true,
-        poison: true,
-        ..options
-    };
-    // Its restart tests run spread too: a GOJAM between banks, and the resume tables and save
-    // routines away from the code they go to.
-    let verified = compile(options);
-    let CompileOutcome::Compiled { points, .. } = outcome(&verified) else {
-        return Err(format!(
-            "didn't compile with --verify-analyses --poison:\n{}",
-            verified.render_diagnostics()
-        ));
-    };
-    let wrong = |e: String| {
-        format!(
-            "with --verify-analyses (alarm {:05o} means range analysis was wrong): {e}",
-            compiler::alarm::ANALYSIS_WRONG
-        )
-    };
-    run_checked("-verified", &verified, &script, &|o| plan.check_run(o)).map_err(wrong)?;
-    let restarts = plan.restart_scripts(&points).map_err(|e| format!("{relative}: {e}"))?;
-    for (i, (restart, script)) in restarts.iter().enumerate() {
-        run_checked(&format!("-verified-restart{i}"), &verified, script, &|o| {
-            plan.check_restart(restart, o)
-        })
-        .map_err(wrong)?;
-    }
-    Ok(Some(observation))
+    Ok(Some(observation.expect("the poisoned run is always made")))
 }
 
 /// Where each run's timing coverage goes, a directory for each test binary (proposal timing, 5.5):

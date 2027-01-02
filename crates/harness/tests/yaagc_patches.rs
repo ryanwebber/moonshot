@@ -224,6 +224,25 @@ fn the_debugger_answers_at_once() {
     assert!(elapsed < Duration::from_millis(2500), "500 commands took {elapsed:?}");
 }
 
+/// A batch bigger than both pipes hold: yaAGC answers its first lines while the harness is still
+/// writing the last, so the harness must read as it writes, or each waits on the other for good.
+#[test]
+fn a_batch_larger_than_the_pipes_is_answered() {
+    let Some((toolchain, rope, _dir)) = assemble("spin") else {
+        return;
+    };
+    let mut debugger = Debugger::start(&toolchain.yaagc, &rope.path, None, Duration::from_secs(30)).unwrap();
+    let commands = vec!["info cycles"; 20_000];
+    let answers = debugger.commands(&commands).unwrap();
+    debugger.quit().unwrap();
+    assert_eq!(answers.len(), commands.len());
+    assert!(
+        answers.iter().all(|answer| answer.starts_with("cycles = ")),
+        "{:?}",
+        &answers[..3]
+    );
+}
+
 /// Patch 12, `trace`: a traced run lists each instruction as it is about to run, with its cycle
 /// and address, and a run told to stop at a cycle inside an instruction stops at the next one
 /// listed: the sweep's GOJAMs come at the instructions the trace lists.

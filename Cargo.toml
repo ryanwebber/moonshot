@@ -14,6 +14,7 @@ syntax = { path = "crates/syntax" }
 compiler = { path = "crates/compiler" }
 harness = { path = "crates/harness" }
 anyhow = "1.0.105"
+libc = "0.2.192"
 lalrpop = "0.23.2"
 lalrpop-util = { version = "0.23.2", features = ["lexer"] }
 indoc = "2.0.9"

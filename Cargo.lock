@@ -133,6 +133,7 @@ dependencies = [
  "agc",
  "anyhow",
  "compiler",
+ "libc",
 ]
 
 [[package]]

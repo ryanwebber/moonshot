@@ -6,9 +6,9 @@
 
 use std::{
     io::{Read, Write},
+    os::fd::AsRawFd,
     path::Path,
-    process::{Child, ChildStdin, Command, Stdio},
-    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -16,11 +16,15 @@ use anyhow::{Context, bail};
 
 pub(crate) const PROMPT: &str = "(agc) ";
 
+/// The most a batch can send in one write that can't wait on yaAGC: well under the 16 KB a pipe
+/// holds before it grows.
+const SMALL_BATCH: usize = 4096;
+
 pub struct Debugger {
     child: Child,
     /// `None` once `quit` has closed it.
     stdin: Option<ChildStdin>,
-    output: Receiver<Vec<u8>>,
+    stdout: ChildStdout,
     pending: Vec<u8>,
     deadline: Instant,
     transcript: String,
@@ -47,21 +51,12 @@ impl Debugger {
             .with_context(|| format!("starting {}", yaagc.display()))?;
 
         let stdin = child.stdin.take().expect("stdin is piped");
-        let mut stdout = child.stdout.take().expect("stdout is piped");
-        let (chunks, output) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut buffer = [0; 4096];
-            while let Ok(n @ 1..) = stdout.read(&mut buffer) {
-                if chunks.send(buffer[..n].to_vec()).is_err() {
-                    break;
-                }
-            }
-        });
+        let stdout = child.stdout.take().expect("stdout is piped");
 
         let mut debugger = Self {
             child,
             stdin: Some(stdin),
-            output,
+            stdout,
             pending: Vec::new(),
             deadline: Instant::now() + wall_limit,
             transcript: String::new(),
@@ -86,19 +81,37 @@ impl Debugger {
             lines.push_str(command.as_ref());
             lines.push('\n');
         }
-        let stdin = self.stdin.as_mut().expect("only `quit` closes stdin");
-        stdin.write_all(lines.as_bytes()).context("writing to yaAGC")?;
-        stdin.flush()?;
-        commands
-            .iter()
-            .map(|command| {
-                let command = command.as_ref();
-                self.transcript.push_str(command);
-                self.transcript.push('\n');
-                self.read_answer()
-                    .with_context(|| format!("waiting for yaAGC to answer `{command}`"))
+        let answers = |debugger: &mut Self| -> anyhow::Result<Vec<String>> {
+            commands
+                .iter()
+                .map(|command| {
+                    let command = command.as_ref();
+                    debugger.transcript.push_str(command);
+                    debugger.transcript.push('\n');
+                    debugger
+                        .read_answer()
+                        .with_context(|| format!("waiting for yaAGC to answer `{command}`"))
+                })
+                .collect()
+        };
+        let mut stdin = self.stdin.take().expect("only `quit` closes stdin");
+        // yaAGC has read every line of the last batch, so a small batch fits in the pipe and the
+        // write can't wait. A large one (a pad load, a run's keys) is written beside the reads:
+        // its answers could fill the other pipe before yaAGC reads its last line.
+        let result = if lines.len() <= SMALL_BATCH {
+            let written = stdin.write_all(lines.as_bytes()).and_then(|()| stdin.flush());
+            written.context("writing to yaAGC").and_then(|()| answers(self))
+        } else {
+            std::thread::scope(|scope| {
+                let writer = scope.spawn(|| stdin.write_all(lines.as_bytes()).and_then(|()| stdin.flush()));
+                let answers = answers(self);
+                // An answer that never came has killed yaAGC, so the write has ended too.
+                let written = writer.join().expect("the writer doesn't panic");
+                written.context("writing to yaAGC").and(answers)
             })
-            .collect()
+        };
+        self.stdin = Some(stdin);
+        result
     }
 
     fn read_answer(&mut self) -> anyhow::Result<String> {
@@ -117,21 +130,56 @@ impl Debugger {
                 return Ok(answer);
             }
             from = self.pending.len().saturating_sub(PROMPT.len() - 1);
-            match self
-                .output
-                .recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
-            {
-                Ok(chunk) => self.pending.extend(chunk),
-                Err(RecvTimeoutError::Disconnected) => {
+            match self.read_some()? {
+                Output::Some => {}
+                Output::Closed => {
                     self.flush_pending();
                     bail!("yaAGC exited. Transcript:\n{}", self.transcript);
                 }
-                Err(RecvTimeoutError::Timeout) => {
+                Output::Late => {
                     _ = self.child.kill();
                     self.flush_pending();
                     bail!("yaAGC stopped answering (wall-clock limit). Transcript:\n{}", self.transcript);
                 }
             }
+        }
+    }
+
+    /// Reads what yaAGC has printed into `pending`, waiting for it until the deadline. The read is
+    /// on this thread, not a reader thread's: a world exchanges a batch every frame, tens of
+    /// thousands a run, and each hop between threads is a wakeup the scheduler of a loaded Mac
+    /// can take a long time over.
+    fn read_some(&mut self) -> anyhow::Result<Output> {
+        loop {
+            let left = self.deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(Output::Late);
+            }
+            let mut poll = libc::pollfd {
+                fd: self.stdout.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let timeout = libc::c_int::try_from(left.as_millis().max(1)).unwrap_or(libc::c_int::MAX);
+            // SAFETY: one valid pollfd, which lives across the call.
+            match unsafe { libc::poll(&raw mut poll, 1, timeout) } {
+                0 => continue,
+                1.. => break,
+                _ => match std::io::Error::last_os_error() {
+                    e if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    e => return Err(e).context("waiting for yaAGC's output"),
+                },
+            }
+        }
+        let mut buffer = [0; 4096];
+        match self.stdout.read(&mut buffer) {
+            Ok(0) => Ok(Output::Closed),
+            Ok(n) => {
+                self.pending.extend_from_slice(&buffer[..n]);
+                Ok(Output::Some)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Ok(Output::Some),
+            Err(_) => Ok(Output::Closed),
         }
     }
 
@@ -165,13 +213,10 @@ impl Debugger {
         // stream to flush it, so a reader blocked in `fgets(stdin)` would hang the exit for good.
         drop(stdin);
         let exited = loop {
-            match self
-                .output
-                .recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
-            {
-                Ok(chunk) => self.pending.extend(chunk),
+            match self.read_some()? {
+                Output::Some => {}
                 // Stdout closes as yaAGC exits, so this wait is at most a moment.
-                Err(RecvTimeoutError::Disconnected) => {
+                Output::Closed => {
                     break loop {
                         match self.child.try_wait()? {
                             Some(_) => break true,
@@ -180,7 +225,7 @@ impl Debugger {
                         }
                     };
                 }
-                Err(RecvTimeoutError::Timeout) => break false,
+                Output::Late => break false,
             }
         };
         self.flush_pending();
@@ -193,6 +238,16 @@ impl Debugger {
         }
         Ok(std::mem::take(&mut self.transcript))
     }
+}
+
+/// What [`Debugger::read_some`] found.
+enum Output {
+    /// Output, now in `pending`.
+    Some,
+    /// yaAGC closed its stdout: it exited.
+    Closed,
+    /// Nothing before the deadline.
+    Late,
 }
 
 impl Drop for Debugger {

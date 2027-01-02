@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 agc.workspace = true
 anyhow.workspace = true
+libc.workspace = true
 
 [dev-dependencies]
 compiler.workspace = true
