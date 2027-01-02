@@ -75,7 +75,10 @@
 //!   frame from 2 s on each FDAI error needle shows the error of the LM's attitude to that one,
 //!   in body axes as the rope turns it, within 0.5 deg (see [`crate::world`]; an error past the
 //!   rope's limit of 384 pulses shows as the limit); `isolated-requests 0 .. 0`, how many frames
-//!   asked for a jet the isolation valves closed (channel 32). A clause is optional; several
+//!   asked for a jet the isolation valves closed (channel 32); and `touchdown 54 .. 62 s`,
+//!   `touchdown-rate -1.2 .. -0.8 m/s` and `touchdown-horizontal 0 .. 1 m/s`, that the LM first
+//!   touched the surface in that window of the run, at that vertical rate and speed across the
+//!   vertical (see [`world::Touchdown`]), failing if it never did. A clause is optional; several
 //!   lines add up. For the
 //!   truth the rope can't read. `position TESTW0 TESTW1 TESTW2 m within 30 m` and `velocity
 //!   TESTW3 TESTW4 TESTW5 cm/s within 0.3 m/s` check the rope's own estimate against it: the
@@ -278,6 +281,11 @@ pub struct WorldBounds {
     pub holds: Vec<Hold>,
     /// The exchanges that requested a jet the isolation valves closed, over the run.
     pub isolated_requests: Option<(f64, f64)>,
+    /// When the LM first reached the surface, s, and its vertical rate and its speed across
+    /// the vertical then, m/s.
+    pub touchdown: Option<(f64, f64)>,
+    pub touchdown_rate: Option<(f64, f64)>,
+    pub touchdown_horizontal: Option<(f64, f64)>,
     /// An attitude whose error the FDAI's needles show from a time on.
     pub needles: Option<Hold>,
     /// The rope's position, in m, and velocity, in cm/s, against the world's.
@@ -452,7 +460,8 @@ fn cycle_seconds(cycle: u64) -> f64 {
 impl WorldBounds {
     /// Comma-separated clauses, `altitude LO .. HI m`, `rate LO .. HI m/s`, `horizontal LO .. HI
     /// m/s`, `jet-time LO .. HI s`, `trim-pitch LO .. HI deg`, `trim-roll LO .. HI deg`,
-    /// `isolated-requests LO .. HI`, `holds X Y Z deg within D deg from T s [to U s]`, `turns P Q
+    /// `isolated-requests LO .. HI`, `touchdown LO .. HI s`, `touchdown-rate LO .. HI m/s`,
+    /// `touchdown-horizontal LO .. HI m/s`, `holds X Y Z deg within D deg from T s [to U s]`, `turns P Q
     /// R deg/s within D deg/s from T s [to U s]`, `needles X Y Z deg within D deg from T s`,
     /// `position A B C m [from X Y Z m] within N m`, `velocity A B C cm/s within N m/s` and `at WORD cs`; several
     /// lines add up.
@@ -514,6 +523,9 @@ impl WorldBounds {
                 "trim-pitch" => (&mut self.trim_pitch, "deg"),
                 "trim-roll" => (&mut self.trim_roll, "deg"),
                 "isolated-requests" => (&mut self.isolated_requests, ""),
+                "touchdown" => (&mut self.touchdown, "s"),
+                "touchdown-rate" => (&mut self.touchdown_rate, "m/s"),
+                "touchdown-horizontal" => (&mut self.touchdown_horizontal, "m/s"),
                 _ => return Err(format!("unknown clause `{clause}`")),
             };
             *slot = Some(range(unit).ok_or_else(|| format!("`{clause}` needs `LO .. HI {unit}`, LO at most HI"))?);
@@ -563,6 +575,29 @@ impl WorldBounds {
             })
         })
         .collect();
+        let touchdown = [
+            ("time", self.touchdown, "s", last.touchdown.map(|t| t.seconds)),
+            ("vertical rate", self.touchdown_rate, "m/s", last.touchdown.map(|t| t.climb)),
+            (
+                "horizontal speed",
+                self.touchdown_horizontal,
+                "m/s",
+                last.touchdown.map(|t| t.horizontal),
+            ),
+        ];
+        let expected = touchdown.iter().filter(|(_, range, ..)| range.is_some());
+        if last.touchdown.is_none() && expected.clone().next().is_some() {
+            mismatches.push("the LM never touched down".to_string());
+        }
+        for (name, range, unit, got) in expected {
+            if let (Some((lo, hi)), Some(got)) = (range, got)
+                && !(lo..=hi).contains(&got)
+            {
+                mismatches.push(format!(
+                    "the touchdown's {name} is {got:.3} {unit}, expected {lo} .. {hi} {unit}"
+                ));
+            }
+        }
         for hold in &self.holds {
             match hold.worst(frames) {
                 None => mismatches.push(format!("the run has no frame from {}", hold.stretch())),
@@ -1426,6 +1461,7 @@ mod tests {
             radar: Radar::default(),
             lr: crate::world::Lr::default(),
             needles: [0; 3],
+            touchdown: None,
         };
         // The last frame counts.
         run.world = vec![frame(92.0, -1.7), frame(96.0, -1.0)];
@@ -1483,6 +1519,7 @@ mod tests {
                 radar: Radar::default(),
                 lr: crate::world::Lr::default(),
                 needles: [0; 3],
+                touchdown: None,
             }],
             ..Observation::default()
         };
@@ -1531,6 +1568,7 @@ mod tests {
             radar: Radar::default(),
             lr: crate::world::Lr::default(),
             needles: [0; 3],
+            touchdown: None,
         };
         let mut run = Observation {
             exit: Some(100),
@@ -1596,6 +1634,7 @@ mod tests {
             radar: Radar::default(),
             lr: crate::world::Lr::default(),
             needles: [0; 3],
+            touchdown: None,
         };
         let mut run = Observation {
             exit: Some(100),
@@ -1652,6 +1691,7 @@ mod tests {
             radar: Radar::default(),
             lr: crate::world::Lr::default(),
             needles,
+            touchdown: None,
         };
         let mut run = Observation {
             exit: Some(100),
@@ -1675,6 +1715,70 @@ mod tests {
         let p = plan("// world: altitude 100m\n// expect-world: needles 0 60 0 deg within 0.3 deg from 1s\n").unwrap();
         run.world = vec![frame(1.5, [0, 384, 0])];
         p.check_run(&run).unwrap();
+    }
+
+    #[test]
+    fn checks_the_touchdown() {
+        let p = plan(
+            "// world: altitude 10m\n// expect-world: touchdown 5 .. 9 s, touchdown-rate -1 .. -0.2 m/s, touchdown-horizontal 0 .. 0.5 m/s\n",
+        )
+        .unwrap();
+        let bounds = p.world_end.as_ref().unwrap();
+        assert_eq!(bounds.touchdown, Some((5.0, 9.0)));
+        assert_eq!(bounds.touchdown_rate, Some((-1.0, -0.2)));
+        assert_eq!(bounds.touchdown_horizontal, Some((0.0, 0.5)));
+        let frame = |touchdown| Frame {
+            cycle: 0,
+            thrust: 0.0,
+            pulses: [0; 3],
+            cdus: [0; 3],
+            drained: 0,
+            jets: 0,
+            isolated_requests: 0,
+            jet_time: 0.0,
+            position: [0.0; 3],
+            velocity: [0.0; 3],
+            altitude: 0.0,
+            climb: 0.0,
+            attitude: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            rate: [0.0; 3],
+            gimbal: [0.0; 2],
+            mass: 7000.0,
+            volts: 0.0,
+            radar: Radar::default(),
+            lr: crate::world::Lr::default(),
+            needles: [0; 3],
+            touchdown,
+        };
+        let mut run = Observation {
+            exit: Some(100),
+            symbols: FAILREG_WORDS
+                .into_iter()
+                .chain(TEST_END_WORDS)
+                .map(|s| (s.to_string(), Word::from_bits(u16::from(s == TEST_END_WORDS[0]))))
+                .collect(),
+            ..Observation::default()
+        };
+        run.world = vec![frame(None)];
+        let err = p.check_run(&run).unwrap_err();
+        assert_eq!(err.matches("never touched down").count(), 1, "{err}");
+        run.world = vec![frame(Some(world::Touchdown {
+            seconds: 7.0,
+            climb: -0.6,
+            horizontal: 0.1,
+        }))];
+        p.check_run(&run).unwrap();
+        run.world = vec![frame(Some(world::Touchdown {
+            seconds: 7.0,
+            climb: -1.5,
+            horizontal: 0.7,
+        }))];
+        let err = p.check_run(&run).unwrap_err();
+        assert!(
+            err.contains("the touchdown's vertical rate is -1.500 m/s, expected -1 .. -0.2 m/s"),
+            "{err}"
+        );
+        assert!(err.contains("the touchdown's horizontal speed is 0.700 m/s"), "{err}");
     }
 
     #[test]
@@ -1757,6 +1861,7 @@ mod tests {
             radar: Radar::default(),
             lr: crate::world::Lr::default(),
             needles: [0; 3],
+            touchdown: None,
         };
         let run = |words: [i16; 6]| Observation {
             exit: Some(100),
@@ -1876,6 +1981,7 @@ mod tests {
             radar: Radar::default(),
             lr: crate::world::Lr::default(),
             needles: [0; 3],
+            touchdown: None,
         };
         let mut run = Observation {
             exit: Some(100),

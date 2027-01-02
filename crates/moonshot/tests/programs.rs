@@ -600,14 +600,14 @@ fn test_words(assembly: &str) -> Vec<&str> {
 }
 
 /// The build report an example quotes: the comment lines indented by four more spaces, from the
-/// one that starts `Checks remaining:`, `Interpreter:`, `Timing`, `Trusted` or `Load` on, with the comment
+/// one that starts `Checks remaining:`, `Erasable`, `Interpreter:`, `Timing`, `Trusted` or `Load` on, with the comment
 /// marks taken off.
 fn quoted_report(source: &str) -> Option<String> {
     const INDENT: &str = "//     ";
     let mut lines = source
         .lines()
         .skip_while(|line| {
-            !["Checks remaining:", "Interpreter:", "Timing", "Trusted", "Load"]
+            !["Checks remaining:", "Erasable", "Interpreter:", "Timing", "Trusted", "Load"]
                 .iter()
                 .any(|s| line.starts_with(&format!("//     {s}")))
         })
@@ -1096,6 +1096,95 @@ fn the_t5_task_waits_for_at_most_one_interrupts_off_stretch() {
     );
 }
 
+/// P66's selects against its DAP, measured over examples/p66's whole flight in its test build:
+/// P64's start, the handover to P66 and SAFE's at the end each run with interrupts off
+/// (runtime/sched/select.agc, SELECTP to SELBACK), and the DAP runs every 10 cs on T5RUPT. Each
+/// select's run, and the lateness of a DAP run with a select between it and the last, must stay
+/// within the load check's longest interrupts-off stretch, and every DAP run within DAP's response
+/// bound. examples/p66.moon quotes what it measures.
+#[test]
+fn p66_selects_hold_the_dap_at_most_one_stretch() {
+    let Some(toolchain) = locate_toolchain() else { return };
+    let name = "p66_select_dap";
+    let (relative, test_relative) = ("examples/p66.moon", "examples/p66.test.moon");
+    let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
+    let test = std::fs::read_to_string(Path::new(REPO_ROOT).join(test_relative)).unwrap();
+    let plan = TestPlan::parse(&Path::new(REPO_ROOT).join(test_relative), &test).unwrap();
+    let compilation = moonshot::compile_test_source(relative, &source, (test_relative, &test), moonshot::Options::default());
+    let responses = &compilation.load().expect("the load check ran").responses;
+    let bound = responses.blocking.div_ceil(3);
+    let lir = compilation.lir().expect("lowered");
+    let dap = responses
+        .of
+        .iter()
+        .find(|r| r.root >= lir.jobs.len() && lir.tasks[r.root - lir.jobs.len()].timer == compiler::hir::Timer::T5);
+    let Some(compiler::analysis::load::Bound::Met(response)) = dap.map(|r| r.bound) else {
+        panic!("DAP's response: {dap:?}")
+    };
+    let response = response.div_ceil(3);
+    let point = compilation
+        .restart_points()
+        .iter()
+        .find(|point| point.name == "DAP.run.entry");
+    let entry = point.expect("DAP's run has an entry").labels[0].clone();
+    let dir = WorkDir::new(name).unwrap();
+    let pad = compilation.pad_load(&plan.pad).unwrap();
+    let script = plan
+        .script()
+        .expect("it runs")
+        .loaded(pad)
+        .point(&entry)
+        .point("SELECTP")
+        .point("SELBACK");
+    let rope = toolchain
+        .assemble(compilation.assembly().expect("it compiled"), &dir, name)
+        .unwrap();
+    let observation = YaAgc::new(toolchain.clone())
+        .run(&rope, &script)
+        .unwrap_or_else(|e| panic!("{e:#}"));
+    plan.check_run(&observation).unwrap_or_else(|e| panic!("{e}"));
+    let at = |label: &str| -> Vec<u64> {
+        observation
+            .hits
+            .iter()
+            .filter(|h| h.label == label)
+            .map(|h| h.cycle)
+            .collect()
+    };
+    let (runs, selects, backs) = (at(&entry), at("SELECTP"), at("SELBACK"));
+    // P64's start, the handover to P66 and SAFE's at the end.
+    assert_eq!(selects.len(), 3, "{selects:?}");
+    assert_eq!(backs.len(), 3, "{backs:?}");
+    let longest = selects.iter().zip(&backs).map(|(s, b)| b - s).max().unwrap();
+    let period = harness::oracle::cycles(0.1);
+    let late: Vec<(u64, bool)> = runs
+        .windows(2)
+        .map(|w| {
+            let select = selects.iter().any(|&s| w[0] < s && s < w[1]);
+            ((w[1] - w[0]).saturating_sub(period), select)
+        })
+        .collect();
+    let worst = late.iter().map(|l| l.0).max().expect("DAP ran twice");
+    let worst_select = late.iter().filter(|l| l.1).map(|l| l.0).max().unwrap_or(0);
+    eprintln!(
+        "{} DAP runs, {} selects, the longest {longest} mct: worst lateness {worst} mct, {worst_select} mct with a \
+         select between; longest stretch {bound}, DAP's response {response} mct, of {period}",
+        runs.len(),
+        selects.len()
+    );
+    assert!(
+        longest <= bound,
+        "a select ran {longest} mct, over the longest stretch, {bound}"
+    );
+    assert!(
+        worst_select <= bound,
+        "a DAP run {worst_select} mct late across a select, over the longest stretch, {bound}"
+    );
+    assert!(
+        worst <= response,
+        "a DAP run {worst} mct late, over the load check's response {response}"
+    );
+}
 /// For code with no branches or calls (so `wrap`, which has no check) but the yield at entry, the LIR's static cost
 /// (each instruction once, as the `--dump=lir` header gives it) is exactly how long it runs. This checks the ISA table's costs
 /// against yaAGC: from `main`'s entry to `ENDOFJOB`, where its `done` goes, is `main`.

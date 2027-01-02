@@ -230,7 +230,19 @@ Each gap is tagged **lang**, **stdlib**, **runtime** or **tool**. A piece is 1-2
 
 **First milestone.** P66 alone, from a scenario at low gate saved under Luminary (about 500 ft, with the
 DAP holding attitude). It needs gaps 1a, 2-4 and 6-9, but not the descent guidance. The full landing then
-adds gap 5.
+adds gap 5. Done (10c14) in the harness: p66.test.moon flies examples/p66.moon's flight build, with no
+`$tests` and no test world in the rope, from a pad-loaded state 152 m (500 ft) up, descending at 1.5 m/s,
+to touchdown against the harness's world, with the THRUST drain and RADARUPT, the DAP holding the
+attitude, and SERVICER on the PIPAs and the LR: the crew's ROD clicks take it down to touch at about
+59 s, 1.0 m/s down and 0.6 m/s sideways (`expect-world: touchdown …`), the rope's navigation within
+12 m and 0.3 m/s of the world's, and the crew stops the engine as on the LM after the contact light.
+restart::p66_touchdown flies the touchdown, ROD and the DAP in P66, across restarts and is swept
+green. The flight build's memory and load reports, quoted in examples/p66.moon, are within their
+limits: 555 of 583 words of erasable, 84% load in P66. What it leaves out, in the program's header: GTS
+trim in p66 (a CoG off the thrust axis drifts the LM sideways, 3.3 m/s by touchdown from 2 cm, so the
+test's is on the axis; 1b has the trim, examples/trim.moon), P66's horizontal nulling and the landing
+displays. DOWNRUPT's worst-case latency in p66, 5238 mct, is over its 20 ms, so the load check says
+word pairs may be lost from the downlist (gap 12); no test measures it. Not yet flown in NASSP.
 
 | # | Gap | Tag | Pieces | P66 |
 |---|---|---|---|---|
@@ -288,7 +300,9 @@ one other handler's run: 10c8 measured its worst lateness at 2.5 ms over 9 selec
 [V] The load check bounds the T5 task's response the same way: one wait, the longest stretch or
 other handler's run (T5RUPT is above every interrupt but T6RUPT's stub), then its run, so an
 autopilot that runs beside program selects passes it (`t5_select_late.moon`; `err_t5_select_miss.moon`
-truly misses). [V]
+truly misses). [V] In p66's flight to touchdown (10c14), its three selects run with interrupts off
+for at most 389 mct (4.6 ms), and the DAP's 100 ms cycle runs at most 259 mct (3.0 ms) late, against
+the test build's longest stretch, 1363 mct (programs.rs, `p66_selects_hold_the_dap_at_most_one_stretch`). [V]
 
 ## 4. Tools
 

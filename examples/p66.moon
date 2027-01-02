@@ -23,12 +23,103 @@
 //     at zero gimbal angles;
 //   - no MINFORCE / MAXFORCE beyond the throttle's range, and the LM's mass a constant at P66;
 //   - SERVICER's simplifications, listed in examples/servicer.moon; here the altitude reading is
-//     always tested for reasonableness, as Luminary does past high gate, which is before P64.
+//     always tested for reasonableness, as Luminary does past high gate, which is before P64;
+//   - no trim: Luminary's DAP trims the descent engine's gimbal (the GTS) through P66, and this
+//     one only fires jets, so a centre of gravity off the thrust axis tilts the LM to the edge of
+//     its deadband and it drifts sideways, 3.3 m/s by touchdown from 2 cm (docs/nassp.md 3). The
+//     test's LM has its centre of gravity on the axis; examples/dap_trim.moon has the trim;
+//   - P66's horizontal nulling (the crew steers it out with the RHC, as Luminary's P66 leaves
+//     them) and the landing analog displays are left out. At touchdown the crew stops the engine,
+//     as on the LM after the contact light: the test disarms it (channel 30).
 //
 // This file is the flight program: `moonshot build --rope p66.bin examples/p66.moon` builds the
 // rope NASSP flies, with no test code in it. Its test is p66.test.moon, the test side, which the
 // test build adds to this same code (docs/testing.md): the harness's world, the pad load, the
 // crew's inputs and the check.
+//
+// In its test (docs/nassp.md 10c), the flight build flies from low gate to touchdown against the
+// harness's world: from 152 m (500 ft), pad-loaded, descending at 1.5 m/s, with NASSP's thrust
+// drain and RADARUPT, the DAP holding the attitude, SERVICER on the PIPAs and the radar, and the
+// crew's clicks taking P66 down at 1 m/s to touchdown at about 59 s, 1.0 m/s down and 0.6 m/s
+// sideways. tests/programs/restart/p66_touchdown.moon flies the touchdown across restarts. The
+// selects (P64's start, the handover to P66 and SAFE's) run with interrupts off for at most 389
+// mct (4.6 ms) in that flight, and the DAP's 100 ms cycle runs at most 259 mct (3.0 ms) late,
+// none of it across a select (p66_selects_hold_the_dap_at_most_one_stretch in
+// crates/moonshot/tests/programs.rs): within the load check's longest stretch, 1363 mct in the
+// test build, and DAP's response below. `moonshot report examples/p66.moon`, the flight build:
+//
+//     Erasable: 555 of 583 words, 2741 before overlay (−66%): 155 in workspaces, 181 for the scheduler, 217 for vars and their working copies, 0 for tests, 2 for SPSIN
+//     Switched erasable, for jobs' workspaces: E3 225 of 255, E4 165 of 256 words
+//       MAIN: 11 words: 1 in workspaces (states 1 of 1), 10 for the scheduler, 0 for working copies
+//       DSKY: 37 words: 27 in workspaces (states 5 of 10, subs 27 of 61), 10 for the scheduler, 0 for working copies
+//       SERVICER: 300 words: 188 in workspaces in E4 (states 33 of 33, subs 182 of 1049), 62 for the scheduler, 50 for working copies
+//       LRREAD: 326 words: 242 in workspaces in E3 (states 111 of 175, subs 172 of 549), 62 for the scheduler, 22 for working copies
+//       GUILD: 57 words: 47 in workspaces (states 17 of 29, subs 34 of 94), 10 for the scheduler, 0 for working copies
+//       ROD: 91 words: 82 in workspaces (states 49 of 119, subs 45 of 174), 9 for the scheduler, 0 for working copies
+//       SAFING: 15 words: 6 in workspaces (subs 6 of 7), 9 for the scheduler, 0 for working copies
+//       tasks (DAP): 77 words: 65 in workspaces (runs 41 of 71, subs 24 of 137), 5 for the scheduler, 7 for working copies
+//       program P64 (SERVICER, LRREAD, GUILD): 443 words in workspaces, 1911 before overlay (−77%), 51 of them shared with other programs' jobs
+//       program P66 (SERVICER, LRREAD, ROD): 472 words in workspaces, 2026 before overlay (−77%), 45 of them shared with other programs' jobs
+//       program SAFE (SAFING): 6 words in workspaces, 7 before overlay (−14%), 6 of them shared with other programs' jobs
+//     Fixed: 9636 of 27700 words of code, in 12 banks (05 994, 06 875, 07 834, 10 990, 11 869, 12 783, 13 954, 14 980, 15 600, 16 624, 17 998, 20 135); 113 in bank 03 for the tables (16 left), 60 in bank 02 (7 left)
+//       bank 05: 994 of 1023: the fresh start 163, MAIN 64 (3 states), DSKY 483 (5 states, 8 subs), the jobs' shared subs 255 (5 subs), constants 16, CADRs 13
+//       bank 06: 875 of 1023: the jobs' shared subs 255 (6 subs), SERVICER 585 (6 states), constants 11, CADRs 6, far pairs 18
+//       bank 07: 834 of 1023: SERVICER 820 (5 subs), constants 6, far pairs 8
+//       bank 10: 990 of 1023: SERVICER 976 (6 subs), constants 6, far pairs 8
+//       bank 11: 869 of 1023: SERVICER 853 (5 subs), constants 12, far pairs 4
+//       bank 12: 783 of 1023: SERVICER 539 (2 subs), LRREAD 222 (2 states), constants 14, CADRs 2, far pairs 6
+//       bank 13: 954 of 1023: LRREAD 927 (3 states, 6 subs), constants 7, CADRs 4, far pairs 16
+//       bank 14: 980 of 1023: LRREAD 953 (7 subs), constants 21, far pairs 6
+//       bank 15: 600 of 1023: LRREAD 123 (1 sub), GUILD 292 (5 states, 2 subs), ROD 133 (1 state), constants 29, CADRs 7, far pairs 16
+//       bank 16: 624 of 1023: ROD 578 (3 states, 1 sub), SAFING 10 (1 state), constants 15, CADRs 3, far pairs 18
+//       bank 17: 998 of 1023: the tasks 973 (1 state, 12 subs), constants 18, CADRs 3, far pairs 4
+//       bank 20: 135 of 1023: the tasks 132 (2 subs), constants 3
+//       far transfers: 60 calls, 4 gotos
+//     Load (worst case, of the CPU):
+//       P00: 25.1% of its load_limit 100%
+//         MAIN        job    1679 mct a start                                                                                                                     0.0%
+//         DSKY        job    1313 mct a key each 100 cs (8 at 20 cs) or lights each 500 cs, V37 each 3000 cs, a select each 3000 cs, 4943 a round each 96 cs     10.1%
+//         interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                                                                                  15.0%
+//         at interrupt level: 15.0%, busy period 2091 mct
+//       P64: 81.0% of its load_limit 100%
+//         MAIN        job    1679 mct a start                                                                                                                     0.0%
+//         DSKY        job    1313 mct a key each 100 cs (8 at 20 cs) or lights each 500 cs, V37 each 3000 cs, a select each 3000 cs, 4943 a round each 96 cs     10.1%
+//         SERVICER    job    18638 mct a start, 21247 mct a wake, every 200 cs                                                                                   13.7%
+//         LRREAD      job    4190 mct a start, 10268 mct a wake, every 100 cs                                                                                    13.1%
+//         GUILD       job    2940 mct a start, 2917 mct a wake, every 200 cs                                                                                      2.6%
+//         DAP         task   2284 mct every 10 cs                                                                                                                26.8%
+//         interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                                                                                  15.0%
+//         at interrupt level: 42.3%, busy period 6070 mct
+//       P66: 84.3% of its load_limit 100%
+//         MAIN        job    1679 mct a start                                                                                                                     0.0%
+//         DSKY        job    1313 mct a key each 100 cs (8 at 20 cs) or lights each 500 cs, V37 each 3000 cs, a select each 3000 cs, 4943 a round each 96 cs     10.1%
+//         SERVICER    job    18638 mct a start, 21247 mct a wake, every 200 cs                                                                                   13.7%
+//         LRREAD      job    4190 mct a start, 10268 mct a wake, every 100 cs                                                                                    13.1%
+//         ROD         job    4538 mct a start, 3939 mct a wake, every 100 cs                                                                                      5.9%
+//         DAP         task   2284 mct every 10 cs                                                                                                                26.8%
+//         interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                                                                                  15.0%
+//         at interrupt level: 42.5%, busy period 6070 mct
+//       SAFE: 25.1% of its load_limit 100%
+//         MAIN        job    1679 mct a start                                                                                                                     0.0%
+//         DSKY        job    1313 mct a key each 100 cs (8 at 20 cs) or lights each 500 cs, V37 each 3000 cs, a select each 3000 cs, 4943 a round each 96 cs     10.1%
+//         SAFING      job    428 mct a start                                                                                                                      0.0%
+//         interrupts         T4RUPT, T5RUPT, DOWNRUPT, counters                                                                                                  15.0%
+//         at interrupt level: 15.0%, busy period 2091 mct
+//       responses: blocking 1298 mct
+//         DAP       run         4137 mct  within every 10 cs
+//         MAIN      start     459330 mct
+//         SERVICER  start     125678 mct
+//         SERVICER  wake      131388 mct  within period 200 cs
+//         LRREAD    start     456104 mct
+//         LRREAD    wake      464736 mct
+//         GUILD     start      63558 mct
+//         GUILD     wake       63535 mct  within period 200 cs
+//         ROD       start      55090 mct
+//         ROD       wake       54237 mct  within period 100 cs
+//         SAFING    start      13455 mct
+//       rupt lock: longest stretch 1134 mct of 2464, longest interrupt 2435 mct of 11861
+//       night watchman: longest run 33679 mct of 54527 (SERVICER)
+//       latency: T5RUPT 1281 mct, T3RUPT 3728 mct of 10240, T4RUPT 4669 mct of 10240, DOWNRUPT 5238 mct (over its 1706: word pairs lost)
 
 type Rate     = sp<B9, m/s>;                  // HDOTDISP, VDGVERT
 type Vel      = dp<B9, m/s>;                  // the vertical rate ROD works with

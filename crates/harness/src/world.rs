@@ -621,6 +621,8 @@ pub struct World {
     pub antenna_to_two: bool,
     /// What the FDAI error needles showed at the last exchange, pulses ([`NEEDLE_STEP`]).
     pub needles: [i32; 3],
+    /// The LM's first contact with the surface, if it has made one.
+    pub touchdown: Option<Touchdown>,
     /// PIPA counts not yet sent: each under a pulse.
     remainder: [f64; 3],
     /// When the last step's first and last pulse of each axis accrued, s since the run began:
@@ -669,6 +671,18 @@ pub struct Frame {
     pub lr: Lr,
     /// What the FDAI error needles showed at the frame's end, pulses.
     pub needles: [i32; 3],
+    /// The LM's first contact with the surface, by the frame's end.
+    pub touchdown: Option<Touchdown>,
+}
+
+/// The LM's first contact with the surface: when, and how fast it was going.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Touchdown {
+    /// When it reached the surface, s since the run began.
+    pub seconds: f64,
+    /// Its velocity along the local up and its speed across it, m/s, at the end of the frame it reached it in (up to a frame, some 17 ms, late).
+    pub climb: f64,
+    pub horizontal: f64,
 }
 
 /// What the landing radar sees, before it turns it into counts.
@@ -736,6 +750,7 @@ impl World {
             },
             antenna_to_two: false,
             needles: [0; 3],
+            touchdown: None,
             remainder: [0.0; 3],
             pulse_times: [(0.0, 0.0); 3],
             lm: lm.clone(),
@@ -876,13 +891,29 @@ impl World {
             sensed = gravity.map(|g| -g * dt);
             self.land();
         } else {
+            let arriving = self.velocity;
             for ((position, velocity), dv) in self.position.iter_mut().zip(&mut self.velocity).zip(dv) {
                 *position += (*velocity + dv / 2.0) * dt;
                 *velocity += dv;
             }
-            if self.height().0 < 0.0 {
+            let (height, up) = self.height();
+            if height < 0.0 {
                 // Touchdown within the frame: it stops there.
+                if self.touchdown.is_none() {
+                    let climb: f64 = (0..3).map(|i| self.velocity[i] * up[i]).sum();
+                    let speed2: f64 = self.velocity.iter().map(|v| v * v).sum();
+                    // Back along the climb to where it crossed the surface.
+                    let before = if climb < 0.0 { (height / climb).min(dt) } else { 0.0 };
+                    self.touchdown = Some(Touchdown {
+                        seconds: to - before,
+                        climb,
+                        horizontal: (speed2 - climb * climb).max(0.0).sqrt(),
+                    });
+                }
                 self.land();
+                // The ground stops it within the frame, and the PIPAs count the stop: all they
+                // sense is what takes it from its velocity at the frame's start to rest.
+                sensed = std::array::from_fn(|i| -arriving[i] - gravity[i] * dt);
             }
         }
 
@@ -1079,6 +1110,7 @@ impl World {
             radar: self.radar(),
             lr: self.lr(),
             needles: self.needles,
+            touchdown: self.touchdown,
         }
     }
 }
@@ -1645,6 +1677,38 @@ mod tests {
         let turned = -g * (20.0 * t * t / 2.0) / distance;
         assert!((world.velocity[1] - 20.0 - turned).abs() < 1e-5, "{:?}", world.velocity);
         assert!(world.velocity[1] < 20.0);
+    }
+
+    #[test]
+    fn touchdown_records_the_first_contact() {
+        // From 150 m at 2 m/s along Y it falls for sqrt(300 / g) s and hits at g times that.
+        let lm = Lm {
+            velocity: [0.0, 2.0, 0.0],
+            ..Lm::default()
+        };
+        let mut world = World::new(&lm);
+        let (mut frame, mut pulses) = (0, [0; 3]);
+        while world.touchdown.is_none() {
+            frame += 1;
+            pulses = world.step(frame * FRAME).0;
+        }
+        let fall = (300.0 / LUNAR_G).sqrt();
+        let touchdown = world.touchdown.unwrap();
+        assert!((touchdown.seconds - fall).abs() < 1e-3, "{touchdown:?}");
+        assert!(
+            (touchdown.climb + LUNAR_G * fall).abs() < LUNAR_G * frame_seconds() * 1.01,
+            "{touchdown:?}"
+        );
+        assert!((touchdown.horizontal - 2.0).abs() < 1e-9, "{touchdown:?}");
+        // The PIPAs count the stop, up X and back along Y, as navigation must to stay with it.
+        let stop = [-touchdown.climb, -2.0, 0.0];
+        assert!(
+            close(pulses.map(|p| f64::from(p) * PIPA_PULSE), stop, 2.0 * PIPA_PULSE),
+            "{pulses:?}"
+        );
+        world.step((frame + 100) * FRAME);
+        assert_eq!(world.touchdown, Some(touchdown), "only the first contact counts");
+        assert_eq!(world.frame([0; 3], [0; 3], 0.0, 0).touchdown, Some(touchdown));
     }
 
     #[test]

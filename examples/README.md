@@ -113,13 +113,15 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
   SERVICER, P64's GUILD and ROD run above the DSKY job, so the load check bounds each within its
   period while keys wait behind them; the crew sees noun 60 with V06 N60 or N63 through the
   `noun` hook; V37 selects P64 or P66, at most once each 30 s after any select (one keyed
-  sooner waits). Flown in the harness's world, outside the rope, from a pad state vector 1200 ft
-  high, with the crew's switches as `// input:` lines, the keys as `// keys:`, and
-  `// expect-world:` checking the LM's true rate and altitude and that the radar brought the
-  rope's position and velocity to the world's by 40 s. Both
+  sooner waits). Flown in the harness's world, outside the rope, from low gate (500 ft,
+  pad-loaded) to touchdown, with the crew's switches as `// input:` lines, the keys as
+  `// keys:`, and `// expect-world:` checking when and how hard the LM touched down
+  (`touchdown`, `touchdown-rate`, `touchdown-horizontal`), that it is at rest on the ground
+  at the end, and the rope's position and velocity against the world's. It quotes its memory
+  and load reports. Both
   programs list the DAP, a T5 task that reads the CDUs (`$imu::task_cdus`), works out the
   attitude error and rate in body axes, and fires whole 100 ms cycles of yaw, U and V jets by a
-  phase-plane law, holding the attitude guidance commands against a CoG offset: `holds` and
+  phase-plane law, holding the attitude guidance commands: `holds` and
   `jet-time` in `expect-world:` check the attitude and the RCS it used. With the RHC out of
   detent (`$lm::rhc_out`, `$lm::rhc`) it holds the stick's rate instead, which `turns` checks,
   and it fires only the jets the isolation valves leave (`$rcs::open`, `$rcs::fire_axes`), which
