@@ -1096,6 +1096,41 @@ fn the_t5_task_waits_for_at_most_one_interrupts_off_stretch() {
     );
 }
 
+/// examples/p66's test flown with the CoG off the thrust axis, 3 cm in Y and 2 cm in Z, and
+/// moving with the fuel as the DPS burns: p66's GTS trim drives the gimbal toward where the thrust
+/// passes through the CoG (about pitch -0.6 deg, roll -0.9 at touchdown), which holds the jets to
+/// 16-18 s over the flight, where untrimmed they fire for 33-43 s. It still lands within the
+/// test's touchdown time and rate. The trim bounds are wide: they are read at the end of the
+/// flight, and the jets firing through the landing keep the trim driving after touchdown
+/// (measured: roll -1.51 deg in one build). Horizontal speed at touchdown is bounded wider than
+/// the on-axis 1.2 m/s: trimmed, the thrust points through the CoG, tilted about 1.4 deg from the
+/// attitude the DAP holds, and that tilt pushes the LM sideways (3.8 m/s measured, and 3.6
+/// untrimmed). Nulling that drift is P66's horizontal velocity control, the crew's on the RHC in
+/// Luminary.
+#[test]
+fn p66_trims_an_off_axis_cog() {
+    let (relative, test_relative) = ("examples/p66.moon", "examples/p66.test.moon");
+    let source = std::fs::read_to_string(Path::new(REPO_ROOT).join(relative)).unwrap();
+    let mut test = std::fs::read_to_string(Path::new(REPO_ROOT).join(test_relative)).unwrap();
+    for (from, to) in [
+        (
+            "pipa-scale 300 -200 500 ppm",
+            "pipa-scale 300 -200 500 ppm, cog 0.03 -0.02 m, cog-shift -0.02 0.01 mm/kg",
+        ),
+        ("touchdown-horizontal 0 .. 1.2 m/s", "touchdown-horizontal 2 .. 5 m/s"),
+        ("jet-time 5 .. 12 s", "jet-time 10 .. 22 s"),
+        ("trim-pitch -0.3 .. 0.3 deg", "trim-pitch -1.1 .. -0.1 deg"),
+        ("trim-roll -0.3 .. 0.3 deg", "trim-roll -1.7 .. -0.4 deg"),
+    ] {
+        assert!(test.contains(from), "{test_relative} no longer says `{from}`");
+        test = test.replacen(from, to, 1);
+    }
+    let options = moonshot::Options::default();
+    if let Err(e) = common::check_split_program("p66_off_axis", relative, &source, Some((test_relative, &test)), options) {
+        panic!("{e}");
+    }
+}
+
 /// P66's selects against its DAP, measured over examples/p66's whole flight in its test build:
 /// P64's start, the handover to P66 and SAFE's at the end each run with interrupts off
 /// (runtime/sched/select.agc, SELECTP to SELBACK), and the DAP runs every 10 cs on T5RUPT. Each

@@ -961,12 +961,16 @@ impl<'ast> Resolver<'_, 'ast> {
                 }
             }
             ast::ExprKind::Name(ast::Path { module: None, name, .. }) if name.name == "None" => expr(ExprKind::None),
+            ast::ExprKind::Name(path) if let Some(variant) = self.variant(module, path) => expr(match variant {
+                Ok((of, variant)) => ExprKind::Variant { of, variant },
+                Err(reported) => ExprKind::Error(reported),
+            }),
             _ => self
                 .const_value(
                     module,
                     e,
                     "a module-level `var`'s first value must be a literal, a `const`, minus either, \
-                     or a record, `vec`, `Some` or `None` of them",
+                     an enum variant, or a record, `vec`, `Some` or `None` of them",
                 )
                 .map_or_else(|reported| expr(ExprKind::Error(reported)), |(value, _)| value),
         }

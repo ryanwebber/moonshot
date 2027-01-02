@@ -213,7 +213,7 @@ enum ExprKind {
   `ProgramId`): its number, its `abort`, `P00` when the header names none, and the jobs and tasks
   it lists; `P00` is the prelude's.
 - A module-level `var` is a `Global`, resolved after the `const`s: its first value is what a
-  `const`'s may be, or a record, `vec`, `Some` or `None` built of such values (E0125), and
+  `const`'s may be, an enum variant, or a record, `vec`, `Some` or `None` built of such values (E0125), and
   `typeck` folds each part the same way. A name in a body that isn't a local and names one is `ExprKind::Global`, which an
   assignment can target as a whole. A state's `requires` can't read one or make a request,
   itself or through a sub it calls (E0810).

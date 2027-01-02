@@ -47,7 +47,7 @@ errors, and the test fails unless each one named is found.
 | E0122 | `Enum::Name` or `$m::Enum::Name` names a variant the enum has | `err_enum_items`, `err_module_type_path` |
 | E0123 | An `enum`'s variants have different names | `err_enum_items` |
 | E0124 | A `const` isn't defined in terms of itself, directly or through other `const`s | `err_const_cycle` |
-| E0125 | A `const`'s value is a literal, another `const`, or minus either (`-A`). Arithmetic on constants isn't supported yet (ir.md, deferrals). A module-level `var`'s first value is one too, or a record, `vec`, `Some` or `None` of them. A job's `on_error` is an `OnError::` variant | `err_const_value`, `err_job_header`, `err_var_value` |
+| E0125 | A `const`'s value is a literal, another `const`, or minus either (`-A`). Arithmetic on constants isn't supported yet (ir.md, deferrals). A module-level `var`'s first value is one too, an enum variant, or a record, `vec`, `Some` or `None` of them. A job's `on_error` is an `OnError::` variant | `err_const_value`, `err_job_header`, `err_var_value` |
 | E0126 | A record's fields have different names | `err_record_items` |
 | E0127 | `r.f` and `R { f: … }` name a field the record has | `err_record_fields` |
 | E0128 | A record literal gives every field | `err_record_fields` |

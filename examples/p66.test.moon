@@ -8,8 +8,8 @@
 // expect-world: position TESTW0 TESTW1 TESTW2 m within 12 m, velocity TESTW3 TESTW4 TESTW5 cm/s within 0.3 m/s, at TESTW6 cs
 // expect-world: touchdown 54 .. 62 s, touchdown-rate -1.2 .. -0.8 m/s, touchdown-horizontal 0 .. 1.2 m/s
 // expect-world: rate 0 .. 0 m/s, altitude 0 .. 0.01 m, holds 0 0 0 deg within 1.2 deg from 3.5s to 5s, jet-time 5 .. 12 s
-// expect-world: isolated-requests 0 .. 0
-// expect-world: turns 2 0 0 deg/s within 1 deg/s from 5.5s to 6.5s, turns 0 0 0 deg/s within 1.2 deg/s from 7.5s
+// expect-world: isolated-requests 0 .. 0, trim-pitch -0.3 .. 0.3 deg, trim-roll -0.3 .. 0.3 deg
+// expect-world: turns 2 0 0 deg/s within 1 deg/s from 6s to 6.5s, turns 0 0 0 deg/s within 1.2 deg/s from 7.5s
 // max-time: 70s
 // pad: REFSMMAT = [[0.5, ~0.8660254037844386, 0.0], [~-0.8660254037844386, 0.5, 0.0], [0.0, 0.0, 1.0]]
 // pad: sv = StateVector { position: [~868_791.44m, ~1_504_790.9153m, 0.0m], velocity: [-0.75m/s, ~-1.2990381m/s, 0.0m/s], at: 0cs }
@@ -59,11 +59,12 @@
 // load's state vector puts it 30 m (100 ft) higher, descending at the same rate, with the PIPA
 // errors it compensates; SERVICER's landing radar updates bring navigation to the world's. The
 // DAP holds the LM level within 1.2 deg from 3.5 s to 5 s, with 5 to 12 jet-s of RCS over the
-// flight (8.1 measured).
+// flight (7.8 measured).
 //
-// The CoG is on the thrust axis: p66 doesn't trim the DPS gimbal, and with the CoG 2 cm and 1 cm
-// off it the DAP holds the LM some 2 deg over, at the edge of its deadband, which takes it 3.5 m/s
-// across by touchdown (docs/nassp.md, 3, 1b).
+// The CoG is on the thrust axis here, so p66's GTS trim (examples/p66.moon) has nothing to trim
+// and `trim-pitch`/`trim-roll` check it leaves the gimbal near 0 (0.02 deg measured).
+// p66_trims_an_off_axis_cog (crates/moonshot/tests/programs.rs) flies this test with the CoG
+// 3.6 cm off, moving with the fuel.
 //
 // The `input:` lines are the crew: isolation valve 1 closed from the start (channel 32 bit 1, A4D
 // and A4R), which `isolated-requests` checks the DAP never asks to fire; ATT HOLD from 0.1 s; the
@@ -71,8 +72,9 @@
 // from 3.2 s to 10.2 s, to descend at some 3.5 m/s; the RHC out of detent to + yaw from 5 s to
 // 6.5 s (channel 31 bits 15 and 3 clear); the ROD switch clicked up 8 times from 39 s, some 30 m
 // up, to come down at 1 m/s; and the engine disarmed (channel 30 bit 3 set) at 62 s, after
-// touchdown. `turns` checks the LM yaws at 2 deg/s from 5.5 s to 6.5 s, and has stopped from
-// 7.5 s, as the DAP holds where the stick was let go.
+// touchdown. `turns` checks the LM yaws at 2 deg/s from 6 s to 6.5 s, and has stopped from
+// 7.5 s, as the DAP holds where the stick was let go. The spin-up from 5 s takes two or three
+// yaw firings, every other cycle, from whatever rate the hold left: up to 0.6 s.
 //
 // The `keys:` line is the crew at their fastest, a key every 0.2 s from 0.1 s: 21 keys, V06
 // N63, V06 N60 and V16 N60, through the handover and SERVICER's passes, with the DSKY job below

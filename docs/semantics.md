@@ -1251,9 +1251,10 @@ job COUNTER (priority: 5) {
   or all tasks, and share its working copy: a select stops one program's writer in the save
   that starts the next's, which loads the copy from what the stopped one last committed
   (tests/programs/restart/var_across_select.moon).
-- **Initialised once.** Its first value is a literal, a `const`, or minus either, or a record,
-  `vec`, `mat`, `Some` or `None` built of them (E0125 otherwise). It is assigned whole: a
-  field, component or row of one is read, never assigned (E0131). The fresh start gives it that value
+- **Initialised once.** Its first value is a literal, a `const`, or minus either, an enum
+  variant, or a record, `vec`, `mat`, `Some` or `None` built of them (E0125 otherwise). It is
+  assigned whole: a field, component or row of one is read, never assigned (E0131). The fresh
+  start gives it that value
   (`PROGINIT`, before `MAIN` starts). After that it keeps its value across
   restarts. A program that needs a fresh value sets it itself.
 - **A pad var is the ground's.** `pad var TLAND: time;` has no first value: the ground loads its

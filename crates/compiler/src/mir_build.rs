@@ -133,6 +133,7 @@ fn init_parts(e: &hir::Expr, word: u32, types: &Types, parts: &mut Vec<(u32, Con
     match &e.kind {
         ExprKind::Num(n) => parts.push((word, Const::Num(*n))),
         ExprKind::Bool(b) => parts.push((word, Const::Bool(*b))),
+        ExprKind::Variant { of, variant } => parts.push((word, Const::Enum(*of, *variant))),
         ExprKind::Vector(components) => {
             let Some(lane) = types.components(e.ty) else {
                 unreachable!("a `vec` literal is a `vec` or a `mat`");

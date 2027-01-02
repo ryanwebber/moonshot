@@ -1,29 +1,29 @@
-error[E0125]: a module-level `var`'s first value must be a literal, a `const`, minus either, or a record, `vec`, `Some` or `None` of them
- --> tests/programs/err_var_value.moon:8:26
+error[E0125]: a module-level `var`'s first value must be a literal, a `const`, minus either, an enum variant, or a record, `vec`, `Some` or `None` of them
+ --> tests/programs/err_var_value.moon:9:26
   |
-8 | var v: vec<int> = [1, 2, 1 + 2];
+9 | var v: vec<int> = [1, 2, 1 + 2];
   |                          ^^^^^ not a literal or a `const`
   |
   = help: arithmetic on constants isn't supported yet: write the value out
 
 error[E0201]: `Some` has no parameter `x`
- --> tests/programs/err_var_value.moon:9:27
-  |
-9 | var s: Option<int> = Some(x: 1 + 2);
-  |                           ^ write `Some(e)`, with no name
+  --> tests/programs/err_var_value.moon:10:27
+   |
+10 | var s: Option<int> = Some(x: 1 + 2);
+   |                           ^ write `Some(e)`, with no name
 
-error[E0125]: a module-level `var`'s first value must be a literal, a `const`, minus either, or a record, `vec`, `Some` or `None` of them
- --> tests/programs/err_var_value.moon:9:30
-  |
-9 | var s: Option<int> = Some(x: 1 + 2);
-  |                              ^^^^^ not a literal or a `const`
-  |
-  = help: arithmetic on constants isn't supported yet: write the value out
+error[E0125]: a module-level `var`'s first value must be a literal, a `const`, minus either, an enum variant, or a record, `vec`, `Some` or `None` of them
+  --> tests/programs/err_var_value.moon:10:30
+   |
+10 | var s: Option<int> = Some(x: 1 + 2);
+   |                              ^^^^^ not a literal or a `const`
+   |
+   = help: arithmetic on constants isn't supported yet: write the value out
 
 error[E0203]: `Some` takes one argument, but this gives it 2
-  --> tests/programs/err_var_value.moon:10:22
+  --> tests/programs/err_var_value.moon:11:22
    |
-10 | var t: Option<int> = Some(1, 2);
+11 | var t: Option<int> = Some(1, 2);
    |                      ^^^^^^^^^^ expected `Some(e)`
 
 error: could not compile: 4 errors

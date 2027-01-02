@@ -51,19 +51,19 @@
 //! thrust, starting 19 ms late. The inertia is NASSP's descent-stage PMI (`src_lm/LEM.cpp`
 //! `CalculatePMIandCOG`), m² a kilogram, times the mass; the RCS plane is 1.05 m above the CoG,
 //! NASSP's descent-stage CoG with 500 kg of DPS propellant left in a 7 000 kg LM. The CoG may
-//! sit off the thrust axis (`cog`), and the trim gimbal start off centre (`gimbal`): the DPS then
-//! turns the LM as well, and the RCS must hold against it until the gimbal is trimmed. The gimbal
-//! turns at [`GIMBAL_RATE`] while channel 12 drives it, up to [`GIMBAL_LIMIT`], as NASSP's
-//! DECA drives it when the PGNS has the engine; its thrust pushes at a pivot 1.49 m below the
-//! CoG. NASSP's own CoG is on the thrust axis, so there only the gimbal's angle torques.
+//! sit off the thrust axis (`cog`) and move as the DPS burns (`cog-shift`), and the trim gimbal
+//! start off centre (`gimbal`): the DPS then turns the LM as well, and the RCS must hold against
+//! it until the gimbal is trimmed. The gimbal turns at [`GIMBAL_RATE`] while channel 12 drives it,
+//! up to [`GIMBAL_LIMIT`], as NASSP's DECA drives it when the PGNS has the engine; its thrust
+//! pushes at a pivot 1.49 m below the CoG. NASSP's own CoG is on the thrust axis, so there only
+//! the gimbal's angle torques.
 //!
 //! **PIPAs** count what they sense, thrust and the ground's push, with NASSP's errors if a test
 //! gives them (`imu.cpp`, `PIPA_Bias`, `PIPA_ScalePPM`): an axis counts its bias times the time
 //! plus (1 − ppm/10⁶) of what it sensed.
 //!
 //! Left out: the DPS's minimum throttle and response lag, the trim gimbal's power and its ATCA
-//! path, gyro drift, the moving CoG, RCS propellant, the ATCA's power and its AGS path, and gimbal
-//! lock.
+//! path, gyro drift, RCS propellant, the ATCA's power and its AGS path, and gimbal lock.
 //!
 //! **Isolated jets**: channel 32 bits 1-8 are the crew's RCS isolation valves, each closing a
 //! pair of jets ([`VALVES`]), as Luminary's RCSMON reads them. A bit clear (the discretes are
@@ -347,6 +347,8 @@ pub struct Lm {
     pub rcs_height: f64,
     /// The CoG's offset from the thrust axis in body Y and Z, m.
     pub cog: [f64; 2],
+    /// How far the CoG moves in Y and Z for each kilogram of propellant the DPS burns, m.
+    pub cog_shift: [f64; 2],
     /// The DPS trim gimbal's angles, rad: pitch (about body Y) and roll (about Z).
     pub gimbal: [f64; 2],
     /// Whether gravity is the Moon's central field rather than [`LUNAR_G`] along −X.
@@ -378,6 +380,7 @@ impl Default for Lm {
             quad_arm: 66.1 * INCH,
             rcs_height: 1.05,
             cog: [0.0; 2],
+            cog_shift: [0.0; 2],
             gimbal: [0.0; 2],
             central: false,
             pipa_bias: [0.0; 3],
@@ -393,7 +396,8 @@ impl Lm {
     /// `isp 311s`, `disarmed`, `attitude 0 10 0 deg` (CDUX, CDUY, CDUZ), `rate 0 1 0 deg/s`
     /// (body X, Y, Z), `pmi 2.3 2.5 2.8 m2`, `jet 445N`, `quads 1.68m`, `rcs-height 1.05m`,
     /// `cog 0.02 -0.01 m` (the CoG's offset from the thrust axis, body Y and Z), `gimbal 1 -0.5
-    /// deg` (the trim gimbal's pitch and roll), `gravity central`, `pipa-bias 0.4 -0.3 0.5
+    /// deg` (the trim gimbal's pitch and roll), `cog-shift 0.1 -0.05 mm/kg` (how far the CoG moves
+    /// for each kilogram of propellant burnt), `gravity central`, `pipa-bias 0.4 -0.3 0.5
     /// cm/s2`, `pipa-scale 300 -200 500 ppm`, `antenna 1` (or `2`).
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut lm = Self::default();
@@ -438,6 +442,7 @@ impl Lm {
                 "quads" => lm.quad_arm = number("m")?,
                 "rcs-height" => lm.rcs_height = number("m")?,
                 "cog" => lm.cog = two("m")?,
+                "cog-shift" => lm.cog_shift = two("mm/kg")?.map(|shift| shift / 1000.0),
                 "gimbal" => lm.gimbal = two("deg")?.map(f64::to_radians),
                 "gravity" if value == "central" => lm.central = true,
                 "pipa-bias" => lm.pipa_bias = three("cm/s2")?.map(|bias| bias / 100.0),
@@ -780,6 +785,13 @@ impl World {
         from_centre.map(|x| -MU * x / distance.powi(3))
     }
 
+    /// The CoG's offset from the thrust axis now, m: `cog` moved by `cog_shift` for each
+    /// kilogram the DPS has burnt.
+    fn cog(&self) -> [f64; 2] {
+        let burnt = self.lm.mass - self.mass;
+        std::array::from_fn(|i| self.lm.cog[i] + self.lm.cog_shift[i] * burnt)
+    }
+
     /// The height above the surface, m, and the local up there: the plane X = 0 over a flat
     /// Moon, the sphere of [`MOON_RADIUS`] with `gravity central`.
     fn height(&self) -> (f64, [f64; 3]) {
@@ -854,7 +866,7 @@ impl World {
             let norm = raw.iter().map(|c| c * c).sum::<f64>().sqrt();
             raw.map(|c| c / norm)
         };
-        let [cog_y, cog_z] = self.lm.cog;
+        let [cog_y, cog_z] = self.cog();
         let pivot = [self.lm.rcs_height - GIMBAL_BELOW_RCS, -cog_y, -cog_z];
         let dps_torque = cross(pivot, axis.map(|c| c * thrust));
         for (angular, torque) in angular.iter_mut().zip(dps_torque) {
@@ -1588,6 +1600,23 @@ mod tests {
             "{total} pulses, expected {expected}"
         );
         assert!((world.velocity[0] - (dv - LUNAR_G * seconds)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_cog_moves_as_the_dps_burns() {
+        let lm = Lm::parse("cog 0.02 -0.01 m, cog-shift 0.1 -0.05 mm/kg").unwrap();
+        assert_eq!(lm.cog_shift, [0.0001, -0.00005]);
+        let mut world = World::new(&lm);
+        assert_eq!(world.cog(), [0.02, -0.01]);
+        world.deca(1000, ENGINE_ON, 0);
+        for frame in 1..=300 {
+            world.step(frame * FRAME);
+        }
+        let burnt = lm.mass - world.mass;
+        assert!(burnt > 10.0, "{burnt} kg");
+        let [y, z] = world.cog();
+        assert!((y - (0.02 + 0.0001 * burnt)).abs() < 1e-12);
+        assert!((z - (-0.01 - 0.00005 * burnt)).abs() < 1e-12);
     }
 
     #[test]

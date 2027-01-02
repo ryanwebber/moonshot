@@ -22,10 +22,10 @@
 // hold strays to 1.5 deg at 3 s there, trimmed or not: the jets push 15 t half as hard).
 //
 // What it costs: the trim takes the DAP's longest run from 2840 mct to 3527 (`moonshot report`),
-// most of it the division by the thrust at a window's end. examples/p66.moon doesn't trim yet for
-// that reason: its ROD job's response bound has about 9000 mct to spare in its 100 cs, and ten
-// DAP runs in it, each longer, spend more than that (a job for the trim instead costs ROD its
-// blocking and the scheduler's per-job dispatch, and is over too).
+// most of it the division by the thrust at a window's end. That is too much for examples/p66.moon,
+// where each DAP run comes many times in SERVICER's wake bound, so p66 trims with a cheaper law:
+// its DAP only counts the U and V firings, and its LRREAD job drives the gimbal from them once a
+// second.
 //
 // A restart stops the drive (GOJAM clears channel 12), and the DAP's next run finds its last
 // reading old and starts the trim's window again (tests/programs/restart/dap_trim.moon).

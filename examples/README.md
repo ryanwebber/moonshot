@@ -125,11 +125,13 @@ cargo run -- report --json examples/p66.moon     # the same report as JSON, whic
   `jet-time` in `expect-world:` check the attitude and the RCS it used. With the RHC out of
   detent (`$lm::rhc_out`, `$lm::rhc`) it holds the stick's rate instead, which `turns` checks,
   and it fires only the jets the isolation valves leave (`$rcs::open`, `$rcs::fire_axes`), which
-  `isolated-requests` checks with a valve closed. A `downlist` block sends the DAP's words,
-  each a word of a slot: the attitude it holds (CDUXD, CDUYD, CDUZD) and the body rates
-  (OMEGAP, OMEGAQ, OMEGAR), two of them through a stub the compiler writes. It is the flight program
-  alone, with no test code in its rope; its test is [p66.test.moon](p66.test.moon), the test
-  side that `--test` builds in (docs/testing.md).
+  `isolated-requests` checks with a valve closed. It trims the descent engine's gimbal (the GTS)
+  from how the jets fire: the DAP counts its U and V firings, and LRREAD drives the gimbal toward
+  the side they net to once a second, which `trim-pitch` and `trim-roll` check. A `downlist` block
+  sends the DAP's words, each a word of a slot: the attitude it holds (CDUXD, CDUYD, CDUZD)
+  and the body rates (OMEGAP, OMEGAQ, OMEGAR), two of them through a stub the compiler writes.
+  It is the flight program alone, with no test code in its rope; its test is
+  [p66.test.moon](p66.test.moon), the test side that `--test` builds in (docs/testing.md).
 - [servicer.moon](servicer.moon): SERVICER's navigation on vectors, after Luminary's: the pad
   load's state vector turned into stable-member axes with REFSMMAT, the PIPAs read every 2 s
   and compensated for their bias and scale factor (1/PIPA), average-G integration with the

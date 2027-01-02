@@ -1916,8 +1916,8 @@ impl Hir {
     }
 }
 
-/// Whether `e`, a `var`'s first value, is constants of type `ty`, or a record, `vec` or `Option`
-/// of them with each part of the type its place in `ty` says.
+/// Whether `e`, a `var`'s first value, is constants or enum variants of type `ty`, or a record,
+/// `vec` or `Option` of them with each part of the type its place in `ty` says.
 fn folded(types: &Types, e: &Expr, ty: TyId) -> bool {
     if e.ty != ty {
         return false;
@@ -1925,6 +1925,7 @@ fn folded(types: &Types, e: &Expr, ty: TyId) -> bool {
     match (&e.kind, types.get(ty)) {
         (ExprKind::Num(n), Ty::Num(num)) => n.ty() == num.repr,
         (ExprKind::Bool(_), Ty::Bool) | (ExprKind::None, Ty::Option(_)) => true,
+        (ExprKind::Variant { of, .. }, Ty::Enum(e)) => *of == e,
         (ExprKind::Some(payload), Ty::Option(of)) => folded(types, payload, of),
         (ExprKind::Vector(components), Ty::Vec(lane) | Ty::Mat(lane)) => components.iter().all(|c| folded(types, c, lane)),
         (ExprKind::Record { of, fields }, Ty::Record(r)) => {
