@@ -64,16 +64,18 @@ pub struct Alarms {
     /// Each job's longest run between accesses to `NEWJOB`, with interference, in `Lir::jobs`
     /// order.
     pub watch: Vec<Option<u64>>,
+    /// Each interrupt's latency, in [`super::ORDER`]: empty where the response loop didn't settle.
+    pub latency: Vec<super::Latency>,
 }
 
 /// A time in thirds of an MCT as milliseconds to one place, rounded up.
-fn ms(thirds: u64) -> String {
+pub(super) fn ms(thirds: u64) -> String {
     let tenths = (thirds * 10).div_ceil(MS);
     format!("{}.{} ms", tenths / 10, tenths % 10)
 }
 
 /// `thirds` of work stretched by the cycles a `background` load takes from it.
-fn at_background(thirds: u64, background: u64) -> u64 {
+pub(super) fn at_background(thirds: u64, background: u64) -> u64 {
     (thirds * 100).div_ceil(100 - background)
 }
 
@@ -93,7 +95,15 @@ impl Check<'_> {
         let watch = (0..self.lir.jobs.len())
             .map(|j| state.and_then(|state| self.watch_run(interface, state, sets, j)))
             .collect();
-        Alarms { stretch, handler, watch }
+        let latency = state.map_or_else(Vec::new, |state| {
+            self.latencies(interface, state, sets, stretch, busy, background)
+        });
+        Alarms {
+            stretch,
+            handler,
+            watch,
+            latency,
+        }
     }
 
     /// Check 1 and 4: every stretch the job code has, and the runtime's.
@@ -247,27 +257,37 @@ impl Check<'_> {
     /// in T5RUPT, not in it.
     pub(super) fn t3_batch(&self, interface: &Interface, state: &State, roots: &[usize], background: u64) -> Bound {
         let t3 = 3 * self.timing.at(&interface.handler(Rupt::T3).cost).get();
+        solve(t3, HANDLER, |b| {
+            Some(at_background(
+                self.t3_work(interface, state, roots, b)? + counters_in(interface, b),
+                background,
+            ))
+        })
+    }
+
+    /// The T3RUPT work of a window of `b` with no job running in it, as in a batch, or while a
+    /// request waits behind interrupts (latency.rs): T3RUPT's run, each job's wake at most once,
+    /// and each T3 task's runs (`batch_runs`), each with T3RUPT's cost.
+    pub(super) fn t3_work(&self, interface: &Interface, state: &State, roots: &[usize], b: u64) -> Option<u64> {
+        let t3 = 3 * self.timing.at(&interface.handler(Rupt::T3).cost).get();
         let wake = 3 * self.timing.at(&interface.per_due().wake).get();
         let nj = self.lir.jobs.len();
         let woken = roots
             .iter()
             .filter(|&&j| j < nj && (self.sites[j] > 0 || self.gaps[j].is_some() || self.untimed[j]))
             .count();
-        let wakes = u64::try_from(woken).expect("rows fit") * (t3 + wake);
+        let mut work = t3 + u64::try_from(woken).expect("rows fit") * (t3 + wake);
         let tasks: Vec<usize> = roots
             .iter()
             .filter(|&&r| r >= nj)
             .map(|&r| r - nj)
             .filter(|&t| self.lir.tasks[t].timer == Timer::T3)
             .collect();
-        solve(t3, HANDLER, |b| {
-            let mut work = t3 + wakes + counters_in(interface, b);
-            for &t in &tasks {
-                let runs = self.batch_runs(t, &tasks, b, &mut Vec::new())?;
-                work += runs * (self.task_run(t, state.steps[t]) + 3 * self.task_entry(interface, t));
-            }
-            Some(at_background(work, background))
-        })
+        for &t in &tasks {
+            let runs = self.batch_runs(t, &tasks, b, &mut Vec::new())?;
+            work += runs * (self.task_run(t, state.steps[t]) + 3 * self.task_entry(interface, t));
+        }
+        Some(work)
     }
 
     /// Task `t`'s runs in a T3RUPT batch of `b`, with the tasks `tasks` of its program set: one,
@@ -354,11 +374,11 @@ impl Check<'_> {
     }
 
     /// Where a finding about the whole program goes: MAIN's `main`.
-    fn program_span(&self) -> Span {
+    pub(super) fn program_span(&self) -> Span {
         self.hir.jobs[self.hir.main].span
     }
 
-    fn longest_task_span(&self) -> Option<Span> {
+    pub(super) fn longest_task_span(&self) -> Option<Span> {
         let t = (0..self.lir.tasks.len()).max_by_key(|&t| self.task_run(t, 1))?;
         Some(self.hir.tasks[self.roots.tasks[t]].span)
     }

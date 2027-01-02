@@ -423,9 +423,17 @@ extern path idle {
 // from its TASKOVER or TASKEND back, putting it on the list again. Each is measured in a loop
 // (crates/harness/tests/costs.rs), where the round an interrupt lands in can count 6 mct more or
 // less, so each cost is the worst seen.
+//
+// `late` is the most a handler can be taken after its request (load/latency.rs bounds it, E1011
+// past it). T4RUPT's SYNCT4 steps TIME4 on at most 12 cs: a run later than that wraps TIME4 to
+// 163 s away (T4RUPT_PROGRAM.agc). T3RUPT gets the same: TIME3 keeps counting while it waits, so
+// a later run only runs its tasks late, but a whole T4 tick of it is a handler holding the rest
+// off for too long. DOWNRUPT has none: past its 2 cs a request merges into the next and
+// a word pair is lost, telemetry not flight, so the report says so and nothing fails.
 extern interrupt T3RUPT {
     cost: 175mct,
     per_due: { wake: 64mct, disarmed: 53mct, task: 163mct + 42mct * timers },
+    late: 12cs,
 }
 
 // T4RUPT_PROGRAM.agc runs every 2 cs, in three kinds of run (costs.rs measures each run and
@@ -440,7 +448,7 @@ extern interrupt T3RUPT {
 // then one that turns the relays off, at most `pass`. The load check charges `pass` every 2 cs,
 // `send`'s more every 4 cs, and `cost`'s more every 12 cs.
 extern interrupt T4RUPT {
-    cost: 263mct, every: 2cs, pass: 69mct, send: 164mct, tick: 12cs,
+    cost: 263mct, every: 2cs, pass: 69mct, send: 164mct, tick: 12cs, late: 12cs,
 }
 
 // T5DISP (adapted/t5disp.agc) sets TIME5 on every run: to the T5 task's `every`, or 100 ms with

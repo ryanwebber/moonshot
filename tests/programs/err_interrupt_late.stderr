@@ -1,0 +1,10 @@
+error[E1011]: T4RUPT can be taken up to 130.9 ms after its request, over its `late:` of 12 cs by 10.9 ms
+ --> tests/programs/err_interrupt_late.moon:5:1
+  |
+5 | task LONG (every: 100cs) {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^ the longest task
+  |
+  = note: interrupts don't nest: a request waits for the interrupts-off stretch or lower handler running when it comes, then for every higher handler that comes meanwhile
+  = help: make the T5 task and the tasks shorter, or move their work to a job
+
+error: could not compile: 1 error

@@ -62,7 +62,7 @@ pub enum Bound {
 }
 
 impl Bound {
-    fn value(self) -> Option<u64> {
+    pub(super) fn value(self) -> Option<u64> {
         match self {
             Bound::Met(v) => Some(v),
             Bound::Over(_) | Bound::Unbounded => None,
@@ -550,22 +550,7 @@ impl Check<'_> {
         except: Option<usize>,
         w: u64,
     ) -> Option<u64> {
-        let mut sum = self.due_work(interface, state, roots, except, w)?;
-        let t4 = interface.handler(Rupt::T4);
-        if let Some(every) = t4.every {
-            let cost = self.timing.at(&t4.cost).get();
-            sum += match t4.tick {
-                // Its runs by kind (interface::Tick): a `pass` each run, a send's more each other
-                // run and the 120 ms run's more each tick.
-                Some(tick) => {
-                    let (pass, send) = (tick.pass.get(), tick.send.get());
-                    w.div_ceil(every * CS) * 3 * pass
-                        + w.div_ceil(2 * every * CS) * 3 * (send - pass)
-                        + w.div_ceil(tick.every * CS) * 3 * cost.saturating_sub(send)
-                }
-                None => w.div_ceil(every * CS) * 3 * cost,
-            };
-        }
+        let mut sum = self.due_work(interface, state, roots, except, w)? + self.t4rupt_in(interface, w);
         let (every, cost) = self.t5rupt(interface);
         let passes = w.div_ceil(every * CS);
         sum += passes * 3 * cost;
@@ -587,6 +572,23 @@ impl Check<'_> {
         sum += self.downrupt_in(interface, w);
         sum += 3 * self.timing.at(&interface.handler(Rupt::Stub).cost).get();
         Some(sum + counters_in(interface, w))
+    }
+
+    /// T4RUPT's runs in a window of `w`, by kind (interface::Tick): a `pass` each run, a send's
+    /// more each other run and the 120 ms run's more each tick.
+    pub(super) fn t4rupt_in(&self, interface: &Interface, w: u64) -> u64 {
+        let t4 = interface.handler(Rupt::T4);
+        let Some(every) = t4.every else { return 0 };
+        let cost = self.timing.at(&t4.cost).get();
+        match t4.tick {
+            Some(tick) => {
+                let (pass, send) = (tick.pass.get(), tick.send.get());
+                w.div_ceil(every * CS) * 3 * pass
+                    + w.div_ceil(2 * every * CS) * 3 * (send - pass)
+                    + w.div_ceil(tick.every * CS) * 3 * cost.saturating_sub(send)
+            }
+            None => w.div_ceil(every * CS) * 3 * cost,
+        }
     }
 
     /// DOWNRUPT's runs in a window of `w`, one each 20 ms.

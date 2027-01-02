@@ -41,11 +41,13 @@ use crate::{
 };
 
 mod alarms;
+mod latency;
 mod rta;
 #[cfg(test)]
 mod tests;
 
 pub use alarms::{Alarms, HANDLER, STRETCH, WATCH};
+pub use latency::{Latency, ORDER};
 pub use rta::{Bound, Limit, Release, Response, Responses};
 
 /// Thirds of an MCT in a centisecond: 1 cs is 2560/3 MCT.
@@ -192,6 +194,9 @@ struct Check<'a> {
     starts: BTreeMap<usize, Result<Rate, ()>>,
     tasks: BTreeMap<usize, Result<Rate, ()>>,
     slack: Vec<bool>,
+    /// Each program set's interrupts, in `sets` order: at 100% or more (E1006) their latency has no
+    /// bound to give.
+    filled: Vec<bool>,
     /// Each job's requesters for the response times, worked out once (`rta::bursts`): the
     /// roots, jobs and then tasks, whose states may start it, each with its burst.
     requesters: Vec<Vec<(usize, Burst)>>,
@@ -232,6 +237,7 @@ pub fn check(hir: &Hir, mir: &Mir, facts: &Facts, roots: &Roots, lir: &Lir, timi
         starts: BTreeMap::new(),
         tasks: BTreeMap::new(),
         slack: Vec::new(),
+        filled: Vec::new(),
         requesters: Vec::new(),
         armers: Vec::new(),
         findings: Vec::new(),
@@ -244,11 +250,9 @@ pub fn check(hir: &Hir, mir: &Mir, facts: &Facts, roots: &Roots, lir: &Lir, timi
     // The program sets first, for the responses; then each task's load at the `TASKNEXT` steps
     // they give it (8.4), and the programs' loads with those.
     let found = c.findings.len();
-    let sets: Vec<(Vec<usize>, u16)> = c
-        .programs(&loads, interrupts)
-        .iter()
-        .map(|p| (p.roots.clone(), p.background))
-        .collect();
+    let first = c.programs(&loads, interrupts);
+    let sets: Vec<(Vec<usize>, u16)> = first.iter().map(|p| (p.roots.clone(), p.background)).collect();
+    c.filled = first.iter().map(|p| p.interrupt >= 1.0).collect();
     c.findings.truncate(found);
     let responses = c.responses(interface, &sets);
     let nj = lir.jobs.len();

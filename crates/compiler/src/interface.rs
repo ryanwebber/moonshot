@@ -340,6 +340,9 @@ pub struct Handler {
     /// T4RUPT's runs by kind: [`Tick`]. `cost` is the dearest run, the 120 ms one with pinball's
     /// tick (PINT4) at its dearest, which comes at most once each `tick`.
     pub tick: Option<Tick>,
+    /// The most it can be taken late, from its request to its way in, in centiseconds: `late`.
+    /// The load check bounds every handler's latency and fails a program past this.
+    pub late: Option<u64>,
 }
 
 /// T4RUPT's runs, one each [`Handler::every`]: the 120 ms run with pinball's tick at most once
@@ -752,11 +755,11 @@ impl<'t> Parser<'t> {
         let allowed: &[&str] = match (kind, rupt) {
             ("path", _) => &["cost"],
             ("counters", _) => &["cost", "every", "clocks", "overflow"],
-            (_, Some(Rupt::T3)) => &["cost", "per_due"],
-            (_, Some(Rupt::Stub)) => &["cost"],
-            (_, Some(Rupt::T5)) => &["cost", "every", "task", "step"],
-            (_, Some(Rupt::Down)) => &["cost", "every"],
-            _ => &["cost", "every", "pass", "send", "tick"],
+            (_, Some(Rupt::T3)) => &["cost", "per_due", "late"],
+            (_, Some(Rupt::Stub)) => &["cost", "late"],
+            (_, Some(Rupt::T5)) => &["cost", "every", "task", "step", "late"],
+            (_, Some(Rupt::Down)) => &["cost", "every", "late"],
+            _ => &["cost", "every", "pass", "send", "tick", "late"],
         };
         let mut fields: HashMap<&str, Value<'t>> = HashMap::new();
         for (field, value) in self.map()? {
@@ -771,7 +774,7 @@ impl<'t> Parser<'t> {
             }
         }
         for field in allowed {
-            if !fields.contains_key(field) {
+            if *field != "late" && !fields.contains_key(field) {
                 return self.fail(format!("`{name}` has no `{field}`"));
             }
         }
@@ -785,13 +788,13 @@ impl<'t> Parser<'t> {
                 ("send", Value::Cost(c)) if c.terms.is_empty() && c.square.is_none() => send = Some(c.base),
                 ("step", Value::Cost(c)) if c.terms.is_empty() && c.square.is_none() => step = Some(c.base),
                 ("pass" | "send" | "step", _) => return self.fail(format!("`{field}` is fixed, `Nmct`")),
-                ("every" | "overflow" | "tick", Value::Centis(n)) => {
+                ("every" | "overflow" | "tick" | "late", Value::Centis(n)) => {
                     cs.insert(field, n);
                 }
                 ("clocks", Value::Count(n)) => count = Some(n),
                 ("per_due", Value::Map(map)) => per_due = Some(self.per_due(map)?),
                 ("cost" | "task", _) => return self.fail(format!("`{name}`'s {field} is `Nmct + …`")),
-                ("every" | "overflow" | "tick", _) => return self.fail(format!("`{field}` is a time, `Ncs`")),
+                ("every" | "overflow" | "tick" | "late", _) => return self.fail(format!("`{field}` is a time, `Ncs`")),
                 ("clocks", _) => return self.fail("`clocks` is a number"),
                 _ => return self.fail("`per_due` takes `{ wake: …, disarmed: …, task: … }`"),
             }
@@ -827,6 +830,7 @@ impl<'t> Parser<'t> {
                         send,
                         every: cs["tick"],
                     }),
+                    late: cs.get("late").copied(),
                 }),
                 per_due,
             ),

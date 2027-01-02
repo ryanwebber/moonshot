@@ -1710,6 +1710,12 @@ the program to two of them, each an error:
   every task and wake that can come due while it runs. A stretch that never ends (a loop with
   interrupts off) is an error too. The T5 task's run, with its T5RUPT's, is one interrupt's run,
   and must end within 139 ms too;
+- interrupt latency (E1011): handlers don't nest, so a request waits for the stretch or lower
+  handler running when it comes, the T5 task's whole run in T5RUPT among them, then for every
+  higher handler that comes meanwhile. T3RUPT and T4RUPT must be taken within 12 cs of their
+  request (T4RUPT's SYNCT4 steps TIME4 on at most that far). DOWNRUPT comes every 20 ms whatever
+  the program does, so one later than that loses a downlist word pair: the report says so, and it
+  is no error;
 - the Night Watchman (E1010), when 640 ms pass without a job reaching a switch point: a yield, a
   sleep or its end. Each job's longest run between them, with the interrupts that come in it
   and the `background`, must end within 639 ms. A loop has a yield, unless it runs after a

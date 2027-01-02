@@ -33,6 +33,7 @@
 //         MAIN  wake       14966 mct
 //       rupt lock: longest stretch 778 mct of 2464, longest interrupt 582 mct of 11861
 //       night watchman: longest run 5714 mct of 54527 (DSKY)
+//       latency: T5RUPT 912 mct, T3RUPT 1494 mct of 10240, T4RUPT 1912 mct of 10240, DOWNRUPT 2244 mct (over its 1706: word pairs lost)
 //
 // The examples test checks this report is still what the compiler says.
 

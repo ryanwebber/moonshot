@@ -325,6 +325,9 @@ codes! {
     RuptLock = "E1009",
     /// A job run with no switch point long enough for the Night Watchman to restart the computer.
     NightWatchman = "E1010",
+    /// An interrupt that can be taken later after its request than its `late:` allows: it waits
+    /// for an interrupts-off stretch or a lower handler, then for every higher one.
+    InterruptLate = "E1011",
 
     // Warnings.
     /// A check that range analysis found fails every time it runs (semantics 3.2). It stays in.

@@ -566,3 +566,64 @@ fn a_select_charges_t5rupt_s_step_once_in_its_walk_and_in_the_t5_run() {
     assert_eq!(with.1, without.1, "the blocking differs");
     assert_eq!(with.0, without.0 + 3 * step, "DAP's response holds the step once");
 }
+
+/// Each interrupt's latency bound, in thirds, by name.
+fn latency(c: &Compilation, rupt: &str) -> u64 {
+    let l = &c.load().unwrap().responses.alarms.latency;
+    let l = l.iter().find(|l| l.rupt.name() == rupt).expect("a latency");
+    let super::Bound::Met(v) = l.bound else { panic!("{l:?}") };
+    v
+}
+
+#[test]
+fn a_t5_task_holds_every_lower_interrupt_for_its_whole_run() {
+    // The T5 task runs in T5RUPT with interrupts off: T3RUPT, T4RUPT and DOWNRUPT each wait for
+    // all of it, as descent's T3RUPT and T4RUPT did behind its DAP.
+    let source = |n: u32| {
+        format!(
+            "task DAP (every: 10cs, timer: Timer::T5) {{ sub run () {{ for i in 1..{n} {{ $tests::set_raw(slot: 0, value: i); }} }} }}\n\
+             state main () {{ $core::arm(DAP, at: $clock::now()); done; }}\n"
+        )
+    };
+    let (short, long) = (compiled(&source(2)), compiled(&source(100)));
+    let run = |c: &Compilation| {
+        let (lir, timing) = (c.lir().unwrap(), c.timing().unwrap());
+        let row = lir.tasks[0].row;
+        let run = timing
+            .segments
+            .iter()
+            .find(|s| s.kind == crate::analysis::wcet::SegmentKind::Task(row));
+        3 * run.unwrap().wcet_at(1).get()
+    };
+    for rupt in ["T3RUPT", "T4RUPT", "DOWNRUPT"] {
+        let grew = latency(&long, rupt) - latency(&short, rupt);
+        assert!(grew >= run(&long) - run(&short), "{rupt}: {grew}");
+        assert!(latency(&long, rupt) > run(&long), "{rupt} waits for all the run");
+    }
+    // Nothing runs above T5RUPT but the stub and the counters: its own task doesn't hold it.
+    assert_eq!(latency(&long, "T5RUPT"), latency(&short, "T5RUPT"));
+    assert!(findings(&long).is_empty(), "{:?}", findings(&long));
+}
+
+#[test]
+fn an_interrupt_later_than_its_allowance_says_by_how_much() {
+    // A T3 task's run holds T4RUPT, which is below it, for all of it: at 580 rounds, past
+    // T4RUPT's 12 cs `late:`, where at 400 it isn't. T3RUPT has only T5RUPT above it.
+    let source = |n: u32| {
+        format!(
+            "task LONG (every: 100cs) {{ sub run () {{ for i in 1..{n} {{ $tests::set_raw(slot: 0, value: i); }} }} }}\n\
+             program P1 (number: 1) {{ LONG }}\n\
+             state main () {{ $core::arm(LONG, at: $clock::now() + 1cs); goto $program::select(next: P1); }}\n"
+        )
+    };
+    let ok = compiled(&source(400));
+    assert!(findings(&ok).is_empty(), "{:?}", findings(&ok));
+    let late = compiled(&source(580));
+    let f = findings(&late);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert!(
+        f[0].starts_with("E1011: T4RUPT can be taken up to ") && f[0].contains("over its `late:` of 12 cs by"),
+        "{f:?}"
+    );
+    assert!(latency(&late, "T3RUPT") <= 12 * 2560);
+}

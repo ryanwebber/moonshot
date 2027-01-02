@@ -20,6 +20,11 @@
 //
 // The computer restarts itself when interrupts stay off too long or a job runs too long without
 // yielding (the Rupt Lock and the Night Watchman), so those are checked too, with the background.
+// Handlers don't nest, so each interrupt's latency, from its request to its way in, is bounded
+// too: the stretch or lower handler running when it comes, then every higher one that comes
+// meanwhile. T3RUPT and T4RUPT fail past their 12 cs `late:` (E1011). DOWNRUPT later than its
+// 20 ms loses a downlist word pair, which the latency line says, as it does here: SAMPLE's run
+// in T3RUPT can hold it.
 // A select walks every row before the next job is dispatched, so a task that selects more often
 // than a walk takes would keep every job from running (E1005).
 //
@@ -48,6 +53,7 @@
 //         STEER   wake       29398 mct  within deadline 50 cs
 //       rupt lock: longest stretch 953 mct of 2464, longest interrupt 1238 mct of 11861
 //       night watchman: longest run 7776 mct of 54527 (DSKY)
+//       latency: T5RUPT 1540 mct, T3RUPT 1290 mct of 10240, T4RUPT 2522 mct of 10240, DOWNRUPT 2895 mct (over its 1706: word pairs lost)
 //
 // STEER passes on its third wake, once `SAMPLE` has run at least twice.
 // expect: TESTW0 = 3

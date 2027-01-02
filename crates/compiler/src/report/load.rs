@@ -21,8 +21,23 @@ pub struct LoadSection {
     pub stretch: Option<u64>,
     pub handler: Option<u64>,
     pub watch: Option<(String, Option<u64>)>,
+    /// Each interrupt's latency (`analysis::load::latency`).
+    pub latency: Vec<LatencyLine>,
     /// What the check would report, as `E1006: …`.
     pub findings: Vec<String>,
+}
+
+/// One interrupt's latency, from its request to its way in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LatencyLine {
+    pub name: &'static str,
+    /// In MCT, rounded up; `over` when it's only a least value.
+    pub mct: Option<u64>,
+    pub over: bool,
+    /// Its `late:`, in MCT, rounded down.
+    pub late: Option<u64>,
+    /// DOWNRUPT's `every`, in MCT, rounded down: later than this, a request is lost.
+    pub drops: Option<u64>,
 }
 
 /// One release's worst response (load.md 8).
@@ -151,6 +166,20 @@ impl LoadSection {
             stretch: alarms.stretch.map(|s| s.div_ceil(3)),
             handler: alarms.handler.map(|h| h.div_ceil(3)),
             watch,
+            latency: alarms
+                .latency
+                .iter()
+                .map(|l| LatencyLine {
+                    name: l.rupt.name(),
+                    mct: match l.bound {
+                        Bound::Met(v) | Bound::Over(v) => Some(v.div_ceil(3)),
+                        Bound::Unbounded => None,
+                    },
+                    over: matches!(l.bound, Bound::Over(_)),
+                    late: l.late.map(|cs| cs * 2560 / 3),
+                    drops: l.drops.map(|cs| cs * 2560 / 3),
+                })
+                .collect(),
             findings,
         }
     }
@@ -228,6 +257,10 @@ impl LoadSection {
         if let Some((job, run)) = &self.watch {
             let _ = writeln!(out, "  night watchman: longest run {} of {} ({job})", bound(*run), WATCH / 3);
         }
+        if !self.latency.is_empty() {
+            let lines: Vec<String> = self.latency.iter().map(LatencyLine::text).collect();
+            let _ = writeln!(out, "  latency: {}", lines.join(", "));
+        }
         for f in &self.findings {
             let _ = writeln!(out, "  finding: {f}");
         }
@@ -289,17 +322,53 @@ impl LoadSection {
             || "null".to_string(),
             |(job, run)| format!("{{\"job\": {}, \"mct\": {}}}", string(job), opt(*run)),
         );
+        let latency: Vec<String> = self
+            .latency
+            .iter()
+            .map(|l| {
+                format!(
+                    "{{\"name\": {}, \"mct\": {}, \"over\": {}, \"late\": {}, \"drops\": {}}}",
+                    string(l.name),
+                    opt(l.mct),
+                    l.over,
+                    opt(l.late),
+                    opt(l.drops)
+                )
+            })
+            .collect();
         let _ = write!(
             out,
             "\"load\": {{\"programs\": [{}], \"blocking\": {}, \"responses\": [{}], \"stretch\": {}, \"handler\": {}, \"watch\": {}, \
-             \"findings\": [{}]}}",
+             \"latency\": [{}], \"findings\": [{}]}}",
             programs.join(", "),
             self.blocking,
             responses.join(", "),
             opt(self.stretch),
             opt(self.handler),
             watch,
+            latency.join(", "),
             findings.join(", ")
         );
+    }
+}
+
+impl LatencyLine {
+    /// As `T3RUPT 2700 mct of 10240`, or DOWNRUPT's `4100 mct, over its 1706: word pairs lost`.
+    fn text(&self) -> String {
+        let mct = match (self.mct, self.over) {
+            (None, _) => "no bound".to_string(),
+            (Some(m), false) => format!("{m} mct"),
+            (Some(m), true) => format!("over {m} mct"),
+        };
+        let mut s = format!("{} {mct}", self.name);
+        if let Some(late) = self.late {
+            let _ = write!(s, " of {late}");
+        }
+        if let Some(drops) = self.drops {
+            if self.mct.is_none_or(|m| self.over || m > drops) {
+                let _ = write!(s, " (over its {drops}: word pairs lost)");
+            }
+        }
+        s
     }
 }
