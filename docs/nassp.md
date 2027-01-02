@@ -242,7 +242,8 @@ limits: 570 of 583 words of erasable, 86% load in P66. p66 trims the GTS (10d5, 
 leaves out, in the program's header: P66's horizontal nulling, which the crew does on the RHC, and the
 landing displays. Trimmed, a CoG off the thrust axis still drifts the LM sideways: the thrust passes
 through the CoG, tilted from the attitude the DAP holds, and with the CoG 3.6 cm off it lands 3.8 m/s
-sideways (3.6 untrimmed; on the axis 0.5). DOWNRUPT's worst-case latency in p66, 5288 mct, is over
+sideways left alone (on the axis 0.5). The harness's world can fly the crew's nulling on the RHC
+(`crew-nulls`, 10d8): with it, that flight lands 0.49 m/s sideways. DOWNRUPT's worst-case latency in p66, 5288 mct, is over
 its 20 ms, so the load check says word pairs may be lost from the downlist; in yaAGC 4% are (gap 12).
 Not yet flown in NASSP.
 

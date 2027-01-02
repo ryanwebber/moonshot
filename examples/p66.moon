@@ -28,10 +28,11 @@
 //     estimate of the offset torque: LRREAD drives the gimbal from how the DAP's jets fire
 //     (the GTS trim, below). Trimmed, the thrust passes through the centre of gravity, tilted
 //     from the attitude the DAP holds when the centre of gravity is off the thrust axis, so the
-//     LM still drifts sideways: 3.8 m/s by touchdown with it 3.6 cm off (docs/nassp.md 3);
-//   - P66's horizontal nulling (the crew steers it out with the RHC, as Luminary's P66 leaves
-//     them) and the landing analog displays are left out. At touchdown the crew stops the engine,
-//     as on the LM after the contact light: the test disarms it (channel 30).
+//     LM drifts sideways: 3.8 m/s by touchdown with it 3.6 cm off (docs/nassp.md 3);
+//   - the landing analog displays are left out. P66's horizontal nulling is the crew's, on the
+//     RHC's rate command, as Luminary's P66 leaves it to them (the harness's world flies it in
+//     p66_trims_an_off_axis_cog). At touchdown the crew stops the engine, as on the LM after the
+//     contact light: the test disarms it (channel 30).
 //
 // This file is the flight program: `moonshot build --rope p66.bin examples/p66.moon` builds the
 // rope NASSP flies, with no test code in it. Its test is p66.test.moon, the test side, which the

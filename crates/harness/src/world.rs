@@ -71,6 +71,12 @@
 //! world counts the frames whose request includes a closed jet. The harness sets the valves from
 //! the script's inputs on channel 32 at cycles.
 //!
+//! **The crew's horizontal nulling** (`crew-nulls from 8s`, [`World::crew`]): from then the
+//! world flies the RHC as the crew does in P66, leaning the LM against its horizontal velocity
+//! with the stick's pitch and roll switches (channel 31 bits 1, 2, 5, 6 and 15), which the
+//! harness injects at the frame's end. The script's own RHC inputs win while they have the stick
+//! out of detent.
+//!
 //! The landing radar is NASSP's `LEM_LR` (docs/nassp.md section 2): after each frame the
 //! harness sends yaAGC (patch 0028, `radar`) the RNRAD counts the next RADARUPT loads for each
 //! LR select, with channel 33's LR discretes, from [`World::radar`]: the range along the
@@ -138,6 +144,20 @@ pub const JET_MINIMUM: f64 = 0.013;
 pub const GIMBAL_RATE: f64 = 0.2 * std::f64::consts::PI / 180.0;
 pub const GIMBAL_LIMIT: f64 = 6.0 * std::f64::consts::PI / 180.0;
 const GIMBAL_BELOW_RCS: f64 = 100.0 * INCH;
+/// The crew's horizontal nulling (`crew-nulls`, [`World::crew`]): the tilt from the local
+/// vertical they lean the LM to for each m/s across, rad, up to [`CREW_TILT_LIMIT`]; how far the
+/// attitude the DAP holds must be from that before they push the stick, and how near they let it
+/// go, rad; and the height below which they leave the stick, m.
+pub const CREW_GAIN: f64 = 4.0 * std::f64::consts::PI / 180.0;
+pub const CREW_TILT_LIMIT: f64 = 5.0 * std::f64::consts::PI / 180.0;
+pub const CREW_PUSH: f64 = 1.5 * std::f64::consts::PI / 180.0;
+pub const CREW_LET_GO: f64 = 0.3 * std::f64::consts::PI / 180.0;
+pub const CREW_FLOOR: f64 = 5.0;
+/// Channel 31: the RHC out of detent (bit 15), and its + and − pitch (bits 1, 2) and roll (bits
+/// 5, 6) switches, each clear while made.
+const RHC_OUT: u16 = 0o40000;
+const RHC_PITCH: [u16; 2] = [0o1, 0o2];
+const RHC_ROLL: [u16; 2] = [0o20, 0o40];
 /// Channel 12 bits 9-12: drive the gimbal for +pitch, -pitch, +roll and -roll vehicle motion
 /// (NASSP's DECA, `src_lm/lmscs.cpp`).
 pub const TRIM_BITS: [u16; 4] = [0o400, 0o1000, 0o2000, 0o4000];
@@ -358,6 +378,8 @@ pub struct Lm {
     pub pipa_scale: [f64; 3],
     /// Where the landing radar's antenna starts.
     pub antenna: Antenna,
+    /// When the crew starts nulling the horizontal velocity with the RHC, s ([`World::crew`]).
+    pub crew_nulls: Option<f64>,
 }
 
 impl Default for Lm {
@@ -386,6 +408,7 @@ impl Default for Lm {
             pipa_bias: [0.0; 3],
             pipa_scale: [0.0; 3],
             antenna: Antenna::Two,
+            crew_nulls: None,
         }
     }
 }
@@ -398,7 +421,8 @@ impl Lm {
     /// `cog 0.02 -0.01 m` (the CoG's offset from the thrust axis, body Y and Z), `gimbal 1 -0.5
     /// deg` (the trim gimbal's pitch and roll), `cog-shift 0.1 -0.05 mm/kg` (how far the CoG moves
     /// for each kilogram of propellant burnt), `gravity central`, `pipa-bias 0.4 -0.3 0.5
-    /// cm/s2`, `pipa-scale 300 -200 500 ppm`, `antenna 1` (or `2`).
+    /// cm/s2`, `pipa-scale 300 -200 500 ppm`, `antenna 1` (or `2`), `crew-nulls from 8s` (the crew
+    /// nulls the horizontal velocity with the RHC from then, [`World::crew`]).
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut lm = Self::default();
         for clause in text.split(',').map(str::trim).filter(|clause| !clause.is_empty()) {
@@ -449,6 +473,14 @@ impl Lm {
                 "pipa-scale" => lm.pipa_scale = three("ppm")?,
                 "antenna" if value == "1" => lm.antenna = Antenna::One,
                 "antenna" if value == "2" => lm.antenna = Antenna::Two,
+                "crew-nulls" => {
+                    let at = value
+                        .strip_prefix("from ")
+                        .and_then(|at| at.trim().strip_suffix('s'))
+                        .and_then(|at| at.trim().parse::<f64>().ok())
+                        .ok_or_else(|| format!("world: `{clause}` needs `from` a time in s"))?;
+                    lm.crew_nulls = Some(at);
+                }
                 _ => return Err(format!("world: unknown clause `{clause}`")),
             }
         }
@@ -628,6 +660,12 @@ pub struct World {
     pub needles: [i32; 3],
     /// The LM's first contact with the surface, if it has made one.
     pub touchdown: Option<Touchdown>,
+    /// The crew's stick, pitch and roll (-1, 0 or +1), and channel 31 as they last wrote it
+    /// and as the script had it then ([`Self::crew`]).
+    pub stick: [i8; 2],
+    crew_wrote: Option<(u16, u16)>,
+    /// The body's X where the crew last let the stick go, stable-member axes: the DAP holds it.
+    crew_held: [f64; 3],
     /// PIPA counts not yet sent: each under a pulse.
     remainder: [f64; 3],
     /// When the last step's first and last pulse of each axis accrued, s since the run began:
@@ -756,6 +794,9 @@ impl World {
             antenna_to_two: false,
             needles: [0; 3],
             touchdown: None,
+            stick: [0; 2],
+            crew_wrote: None,
+            crew_held: [1.0, 0.0, 0.0],
             remainder: [0.0; 3],
             pulse_times: [(0.0, 0.0); 3],
             lm: lm.clone(),
@@ -1022,6 +1063,85 @@ impl World {
             }
         }
         self.jets = jets;
+    }
+
+    /// The crew on the RHC in P66, with `crew-nulls`, at a frame's end: channel 31 to write now,
+    /// if it is to change, from `scripted`, channel 31 as the script's `input:` lines have it.
+    ///
+    /// The crew lean the LM against its horizontal velocity, as they read it on the crossed
+    /// pointers: they want the body's X axis [`CREW_GAIN`] a m/s from the local vertical, the
+    /// other way (at most [`CREW_TILT_LIMIT`]). While the attitude the DAP holds, where they last
+    /// let the stick go (at first stable-member X, where P66 holds it), is more than
+    /// [`CREW_PUSH`] off that about body Y or Z, they push the stick in pitch or roll, and let it
+    /// go once the attitude is within [`CREW_LET_GO`] or past. The DAP turns the LM at its rate
+    /// command while the stick is out and holds where it was let go. They judge by the held
+    /// attitude, not the FDAI's moment to moment: the DAP's hold wanders a degree about it
+    /// (deadband and overshoot), and pushing on that makes a push every second or two and
+    /// doubles the RCS the flight takes. It is a proportional pilot: with the thrust tilted off
+    /// the body's X by `t` (a CoG off the axis), the drift settles near `t` / [`CREW_GAIN`] a m/s.
+    /// They leave the stick to the script while it has the RHC out of detent, and below
+    /// [`CREW_FLOOR`], so the LM isn't turning as it lands.
+    pub fn crew(&mut self, scripted: u16) -> Option<u16> {
+        let from = self.lm.crew_nulls?;
+        let active = seconds(self.cycle) >= from && self.height().0 > CREW_FLOOR && scripted & RHC_OUT != 0;
+        let before = self.stick;
+        self.stick = if active { self.steer() } else { [0; 2] };
+        if before != [0; 2] && self.stick == [0; 2] {
+            self.crew_held = self.attitude[0];
+        }
+        let mut value = scripted;
+        if self.stick != [0; 2] {
+            value &= !RHC_OUT;
+            for (way, bits) in self.stick.iter().zip([RHC_PITCH, RHC_ROLL]) {
+                match way {
+                    1 => value &= !bits[0],
+                    -1 => value &= !bits[1],
+                    _ => {}
+                }
+            }
+        }
+        let last = self.crew_wrote.replace((value, scripted));
+        if last == Some((value, scripted)) {
+            return None;
+        }
+        // The channel is already `scripted` unless the crew's last write changed it since the
+        // script last did.
+        let channel_scripted = last.is_none_or(|(wrote, then)| wrote == then || then != scripted);
+        (value != scripted || !channel_scripted).then_some(value)
+    }
+
+    /// The crew's stick for the attitude and velocity now ([`Self::crew`]).
+    fn steer(&self) -> [i8; 2] {
+        let (_, up) = self.height();
+        let climb: f64 = (0..3).map(|i| self.velocity[i] * up[i]).sum();
+        let across: [f64; 3] = std::array::from_fn(|i| self.velocity[i] - climb * up[i]);
+        let speed = across.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let tilt = (CREW_GAIN * speed).min(CREW_TILT_LIMIT);
+        // The X axis they want: up, leaned by `tilt` against `across`.
+        let want: [f64; 3] = if speed > 0.0 {
+            std::array::from_fn(|i| up[i] * tilt.cos() - across[i] / speed * tilt.sin())
+        } else {
+            up
+        };
+        // The turn that takes the body's X there, in body axes: about Y is pitch, about Z roll.
+        let pointing = if self.stick == [0; 2] {
+            self.crew_held
+        } else {
+            self.attitude[0]
+        };
+        let off = cross(pointing, want);
+        let body: [f64; 3] = std::array::from_fn(|i| self.attitude[i].iter().zip(off).map(|(a, b)| a * b).sum());
+        let mut stick = self.stick;
+        for (way, error) in stick.iter_mut().zip([body[1], body[2]]) {
+            if *way == 0 {
+                if error.abs() > CREW_PUSH {
+                    *way = if error > 0.0 { 1 } else { -1 };
+                }
+            } else if error * f64::from(*way) < CREW_LET_GO {
+                *way = 0;
+            }
+        }
+        stick
     }
 
     /// The rope's LR antenna command, from channel 12 as the last exchange read it.
@@ -1451,6 +1571,37 @@ mod tests {
         world.valves(0o77777);
         world.atca(0o22);
         assert_eq!((world.jets, world.isolated_requests), (0o22, 1));
+    }
+
+    #[test]
+    fn the_crew_push_the_stick_against_the_drift_and_leave_it_to_the_script() {
+        let hold = 0o67777;
+        let lm = Lm::parse("velocity 0 2 0 m/s, crew-nulls from 8s").unwrap();
+        assert_eq!(lm.crew_nulls, Some(8.0));
+        assert!(Lm::parse("crew-nulls 8s").is_err());
+        let mut world = World::new(&lm);
+        assert_eq!(world.crew(hold), None, "not before 8 s");
+        world.cycle = (8.0 * CYCLES_PER_SECOND).ceil() as u64;
+        // 2 m/s along +Y: they lean X towards -Y, a turn about -Z, so -roll (bits 15 and 6 clear).
+        let pushed = hold & !RHC_OUT & !RHC_ROLL[1];
+        assert_eq!((world.crew(hold), world.stick), (Some(pushed), [0, -1]));
+        assert_eq!(world.crew(hold), None, "already written");
+        // The script takes the stick out of detent: the crew let go, and the channel is its.
+        let yaw = hold & !RHC_OUT & !0o4;
+        assert_eq!((world.crew(yaw), world.stick), (None, [0, 0]));
+        assert_eq!(world.crew(hold), Some(pushed));
+        // Let go leaned far enough, the DAP holds that attitude, and they leave the stick.
+        let lean = (CREW_GAIN * 2.0).min(CREW_TILT_LIMIT);
+        world.attitude = [[lean.cos(), -lean.sin(), 0.0], [lean.sin(), lean.cos(), 0.0], [0.0, 0.0, 1.0]];
+        world.crew(yaw);
+        assert_eq!((world.crew(hold), world.stick), (None, [0, 0]));
+        // Below the floor they leave the stick, however it drifts.
+        let mut world = World::new(&lm);
+        world.cycle = (8.0 * CYCLES_PER_SECOND).ceil() as u64;
+        world.position[0] = CREW_FLOOR - 1.0;
+        assert_eq!((world.crew(hold), world.stick), (None, [0, 0]));
+        world.position[0] = CREW_FLOOR + 1.0;
+        assert_eq!(world.crew(hold), Some(pushed));
     }
 
     #[test]

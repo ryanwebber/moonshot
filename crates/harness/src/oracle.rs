@@ -299,13 +299,14 @@ pub enum Action {
     Inject { channel: u16, value: u16 },
 }
 
-/// Channel 32 as the script's inputs at cycles have left it by `cycle`, for the world's
-/// isolation valves: yaAGC starts it at 077777, nothing pressed or closed.
-fn channel32(events: &[Event], cycle: u64) -> u16 {
+/// Input channel `channel` (31 or 32) as the script's inputs at cycles have left it by `cycle`,
+/// for the world's isolation valves and its crew: yaAGC starts both at 077777, nothing pressed,
+/// closed or out of detent.
+fn scripted_channel(events: &[Event], channel: u16, cycle: u64) -> u16 {
     events
         .iter()
         .filter_map(|event| match (&event.when, event.action) {
-            (When::Cycle(at), Action::Inject { channel: 0o32, value }) if *at <= cycle => Some((*at, value)),
+            (When::Cycle(at), Action::Inject { channel: c, value }) if c == channel && *at <= cycle => Some((*at, value)),
             _ => None,
         })
         .max_by_key(|(at, _)| *at)
@@ -807,9 +808,12 @@ fn run_script(
         let frame_end = world::parse_answer(&answer);
         if let (Some(world), Some(reply)) = (&mut world, &frame_end) {
             let (pulses, thrust) = stepped.take().context("a frame ended that the world never stepped")?;
-            world.valves(channel32(&script.events, cycle));
+            world.valves(scripted_channel(&script.events, 0o32, cycle));
             world.exchange(reply);
             world.antenna_command(reply.channel12);
+            if let Some(value) = world.crew(scripted_channel(&script.events, 0o31, cycle)) {
+                batch.act(Action::Inject { channel: 0o31, value });
+            }
             observation
                 .world
                 .push(world.frame(pulses, world.cdus(), thrust, reply.thrust));
