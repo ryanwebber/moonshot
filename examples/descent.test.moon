@@ -1,19 +1,21 @@
-// world: gravity central, altitude 15000m, velocity 0 0 1694 m/s, mass 15100kg, propellant 8200kg
-// world: attitude 0 82 0 deg, cog 0.02 0.01 m, gimbal 0.3845 -0.769 deg
+// world: gravity central, position -59958.906 0 -507047.469 m, velocity 490.1497 0 1621.5392 m/s, mass 15100kg, propellant 8200kg
+// world: attitude 0 98.8187 0 deg, cog 0.02 0.01 m, gimbal 0.3845 -0.769 deg
 // expect-world: altitude 27 .. 34 m, rate -1.5 .. -0.5 m/s, horizontal 0 .. 1 m/s
-// expect-world: position TESTW0 TESTW1 TESTW2 m from -74317.28 0 502707.3 m within 6 m
+// expect-world: position TESTW0 TESTW1 TESTW2 m from 0 0 0 m within 6 m
 // expect-world: velocity TESTW3 TESTW4 TESTW5 cm/s within 0.1 m/s, at TESTW6 cs from 760 s
 // expect-dsky: PROG 66
 // max-time: 790s
-// pad: sv = StateVector { position: [1_752_400.0m, 0.0m, ~-8.47m], velocity: [~0.00798m/s, 0.0m/s, 1_694.0m/s], at: 0cs }
-// pad: RLS = [~1_663_082.72m, 0.0m, ~502_707.3m]
+// pad: sv = StateVector { position: [~1_677_438.64m, 0.0m, ~-507_055.58m], velocity: [~490.1574m/s, 0.0m/s, ~1_621.5368m/s], at: 0cs }
+// pad: RLS = [1_737_400.0m, 0.0m, 0.0m]
 // pad: LEMMASS = 15_100.0kg
 //
 // The test side of descent.moon (docs/testing.md). The world's LM is at PDI: 15 km up at the
 // perilune of a 15 km by 110 km orbit, 1694 m/s horizontal, 510 km short of the site on a round
 // Moon, with 8200 kg of its 15 100 kg propellant. Its CoG is 2 cm and 1 cm off the thrust axis and
 // the gimbal starts pointed through it (at PDI thrust the gimbal's 0.2 deg/s can't trim it in
-// time).
+// time). The stable member is aligned to the site, as Luminary's landing REFSMMAT is: X is the
+// site's up and Z points downrange, so the world's origin is the site, on the surface, and the LM
+// starts 16.8° round the Moon from it, pitched back by as much.
 //
 // CHECK looks just after the handover, at 771 s (GUIDE's last pass is at 770.1 s): P66 has taken
 // over from P64 (ROD holds the rate it found, 1 m/s down), and navigation has the LM over the

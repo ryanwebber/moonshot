@@ -34,7 +34,7 @@
 //! ground's push as well. With `gravity central` gravity is instead the Moon's as the rope models
 //! it, [`MU`] over the distance squared towards a centre [`MOON_RADIUS`] below X = 0, and the
 //! surface is that sphere, so a descent can fly hundreds of kilometres downrange (the landing
-//! radar still sees the plane X = 0, a metre or two off the sphere over a few kilometres).
+//! radar sees the sphere too, as flat below the LM over the beam's few kilometres).
 //!
 //! **Rotation** is a rigid body with a fixed CoG, under the torque of the 16 RCS jets, which
 //! push it as well. Body axes are the LM's: X up the thrust axis, Y right, Z forward. The
@@ -80,7 +80,7 @@
 //! The landing radar is NASSP's `LEM_LR` (docs/nassp.md section 2): after each frame the
 //! harness sends yaAGC (patch 0028, `radar`) the RNRAD counts the next RADARUPT loads for each
 //! LR select, with channel 33's LR discretes, from [`World::radar`]: the range along the
-//! range beam down to a flat Moon, the radar's altitude over the cosine of the beam's angle
+//! range beam down to the surface, the radar's altitude over the cosine of the beam's angle
 //! from the vertical, at 1.079 ft a count below 2500 ft (low scale) and 5.395 ft above; the
 //! ground velocity along the three velocity beams, offset from 12288 counts; both good from 10
 //! to 50 000 ft of range. The beams are fixed to the antenna, which is fixed to the body and
@@ -342,6 +342,9 @@ pub enum Antenna {
 pub struct Lm {
     /// Altitude, m: stable-member X.
     pub altitude: f64,
+    /// Where the LM starts, m, stable-member axes, in place of `altitude` straight up: with
+    /// `gravity central`, a start far downrange of a landing site at the origin.
+    pub position: Option<[f64; 3]>,
     /// Velocity in stable-member axes (X up), m/s.
     pub velocity: [f64; 3],
     /// Total mass, kg.
@@ -389,6 +392,7 @@ impl Default for Lm {
     fn default() -> Self {
         Self {
             altitude: 150.0,
+            position: None,
             velocity: [0.0; 3],
             mass: 7000.0,
             propellant: None,
@@ -415,7 +419,7 @@ impl Default for Lm {
 
 impl Lm {
     /// Reads a `// world:` line: comma-separated clauses, each optional, in any order:
-    /// `altitude 150m`, `velocity -1 0 2 m/s` (X up, Y, Z), `mass 7000kg`, `propellant 300kg`,
+    /// `altitude 150m`, `position -60000 0 -505000 m` (X up, Y, Z), `velocity -1 0 2 m/s`, `mass 7000kg`, `propellant 300kg`,
     /// `isp 311s`, `disarmed`, `attitude 0 10 0 deg` (CDUX, CDUY, CDUZ), `rate 0 1 0 deg/s`
     /// (body X, Y, Z), `pmi 2.3 2.5 2.8 m2`, `jet 445N`, `quads 1.68m`, `rcs-height 1.05m`,
     /// `cog 0.02 -0.01 m` (the CoG's offset from the thrust axis, body Y and Z), `gimbal 1 -0.5
@@ -457,6 +461,7 @@ impl Lm {
                 "mass" => lm.mass = number("kg")?,
                 "propellant" => lm.propellant = Some(number("kg")?),
                 "isp" => lm.isp = number("s")?,
+                "position" => lm.position = Some(three("m")?),
                 "velocity" => lm.velocity = three("m/s")?,
                 "disarmed" if value.is_empty() => lm.armed = false,
                 "attitude" => lm.attitude = three("deg")?.map(f64::to_radians),
@@ -563,6 +568,10 @@ fn mul(a: Matrix, b: Matrix) -> Matrix {
 
 fn apply_transposed(m: &Matrix, v: [f64; 3]) -> [f64; 3] {
     std::array::from_fn(|i| (0..3).map(|k| m[k][i] * v[k]).sum())
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a.iter().zip(&b).map(|(a, b)| a * b).sum()
 }
 
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -771,7 +780,7 @@ impl World {
     #[must_use]
     pub fn new(lm: &Lm) -> Self {
         Self {
-            position: [lm.altitude, 0.0, 0.0],
+            position: lm.position.unwrap_or([lm.altitude, 0.0, 0.0]),
             velocity: lm.velocity,
             mass: lm.mass,
             propellant: lm.propellant,
@@ -1157,17 +1166,18 @@ impl World {
         [[cb, sa * sb, -sb * ca], [0.0, ca, sa], [sb, -sa * cb, cb * ca]]
     }
 
-    /// What the landing radar sees now: NASSP's `LEM_LR::Timestep` over a flat Moon, the beams
+    /// What the landing radar sees now: NASSP's `LEM_LR::Timestep` over the surface below, the beams
     /// turned with the body.
     #[must_use]
     pub fn lr(&self) -> Lr {
         let [x, y, z] = self.beams().map(|axis| apply_transposed(&self.attitude, axis));
         let (sr, cr) = LR_RANGE_BEAM.to_radians().sin_cos();
         // The range beam, −cos X − sin Z in antenna axes, in the stable member's; its cosine
-        // from the downward vertical (−X). The radar is LR_BELOW down the body's −X.
+        // from the downward vertical (−up). The radar is LR_BELOW down the body's −X.
         let beam = [0, 1, 2].map(|i| -cr * x[i] - sr * z[i]);
-        let cos = -beam[0];
-        let height = self.position[0] - LR_BELOW * self.attitude[0][0];
+        let (altitude, up) = self.height();
+        let cos = -dot(beam, up);
+        let height = altitude - LR_BELOW * dot(self.attitude[0], up);
         let mut range = height / cos / FEET;
         if range < 0.0 {
             range = 1_000_000.0;
@@ -1968,6 +1978,27 @@ mod tests {
         let count = (range / 5.395) as u16;
         assert_eq!(radar.range, Some(count));
         assert_eq!(radar.discretes, Some(LR_POSITION_1 | LR_LOW_SCALE));
+    }
+
+    #[test]
+    fn with_central_gravity_the_radar_sees_the_sphere_below() {
+        // 2000 m up, 30° round the Moon from the origin, level with the local vertical: the
+        // range is the flat case's, though X is far below 0.
+        let angle = 30.0_f64.to_radians();
+        let distance = MOON_RADIUS + 2000.0;
+        let world = World::new(&Lm {
+            position: Some([distance * angle.cos() - MOON_RADIUS, 0.0, -distance * angle.sin()]),
+            attitude: [0.0, angle, 0.0],
+            central: true,
+            ..Lm::default()
+        });
+        assert!(world.position[0] < -100_000.0);
+        let range = 1997.0 / 20.38_f64.to_radians().cos() / 0.3048;
+        let radar = world.radar();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let count = (range / 5.395) as u16;
+        assert_eq!(radar.range, Some(count));
+        assert_eq!(Lm::parse("position 1 -2 3.5 m").unwrap().position, Some([1.0, -2.0, 3.5]));
     }
 
     #[test]
