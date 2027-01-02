@@ -2,6 +2,7 @@
 // world: attitude 0 82 0 deg, cog 0.02 0.01 m, gimbal 0.3845 -0.769 deg
 // expect-world: altitude 0 .. 35 m, rate -1.5 .. -0.5 m/s, horizontal 0 .. 1 m/s
 // expect-world: velocity TESTW3 TESTW4 TESTW5 cm/s within 0.1 m/s, at TESTW6 cs from 760 s
+// expect-dsky: PROG 66
 // max-time: 790s
 // pad: sv = StateVector { position: [1_752_400.0m, 0.0m, 0.0m], velocity: [0.0m/s, 0.0m/s, 1_694.0m/s], at: 0cs }
 // pad: RLS = [~1_663_082.72m, 0.0m, ~502_707.3m]

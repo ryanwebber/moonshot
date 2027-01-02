@@ -248,6 +248,20 @@ fn dspout_sends_dsptab_and_the_keys_come_in() {
     );
 }
 
+/// A T4RUPT run that comes late by more than SYNCT4's steps (T4RUPT_PROGRAM.agc) still leaves the
+/// display going out: dsky-late.agc holds interrupts off for 12 cs over the 20 ms run that finds no
+/// word after a send, then shows PROG 66. Before SYNCLATE that wrapped TIME4 to 163 s away, and the
+/// display froze: descent.moon's verified build lost PROG 64 and 66 so.
+#[test]
+fn a_late_t4rupt_keeps_the_display_going() {
+    let Some(observation) = run("dsky-late", &Script::to_exit()) else {
+        return;
+    };
+    assert!(observation.exit.is_some(), "never reached EXIT: {observation:#?}");
+    assert!(observation.restarts.is_empty(), "{:?}", observation.restarts);
+    assert_eq!(observation.display().field(Field::Prog), "66", "{}", observation.display());
+}
+
 /// Pinball's words (runtime/pinball/pinball.agc, at the top of E7), which a restart clears as
 /// Luminary's STARTSB2 does: mid-load (V21N09E, then two digits) they are set, and after a GOJAM
 /// they are clear but DSPCOUNT, which blocks digits until a verb or noun key.
